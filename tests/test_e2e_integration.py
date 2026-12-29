@@ -724,7 +724,9 @@ def test_prose_audit_across_web_and_readme() -> None:
     readme_text = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
     readme_no_fences = re.sub(r"```.*?```", "", readme_text, flags=re.DOTALL)
     readme_no_code = re.sub(r"`[^`]*`", "", readme_no_fences)
-    readme_prose = re.sub(r"(?m)^\s*-\s+", "", readme_no_code)
+    readme_no_urls = re.sub(r"https?://\S+", "", readme_no_code)
+    readme_no_html = re.sub(r"<[^>]+>", "", readme_no_urls)
+    readme_prose = re.sub(r"(?m)^\s*-\s+", "", readme_no_html)
     assert _find_prose_dash_issues(readme_prose) == [], f"README prose issues: {_find_prose_dash_issues(readme_prose)}"
 
     html_text = (REPO_ROOT / "web" / "index.html").read_text(encoding="utf-8")

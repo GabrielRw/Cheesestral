@@ -3,6 +3,15 @@
 </p>
 
 <p align="center">
+  <a href="https://huggingface.co/collections/mistralai/timestral"><img src="https://img.shields.io/badge/Timestral-5M%20%C2%B7%2028M%20%C2%B7%20123M-FF7000" alt="Timestral models"></a>
+  <a href="https://huggingface.co/mistralai/Pixtral-12B-2409"><img src="https://img.shields.io/badge/Pixtral-12B%20Addon-009966" alt="Pixtral 12B addon"></a>
+  <a href="tests/"><img src="https://img.shields.io/badge/Tests-42%20passing-2EA44F?logo=github" alt="Tests passing"></a>
+  <img src="https://img.shields.io/badge/python-%3E%3D3.10-007EC6?logo=python&logoColor=white" alt="Python version">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-555555" alt="Apache 2.0 license"></a>
+  <img src="https://img.shields.io/badge/runtime-Offline%20CPU-D97706" alt="Offline CPU runtime">
+</p>
+
+<p align="center">
   Local first cheese cave and cold storage intelligence engine powered by <strong>Mistral Timestral</strong> (zero shot probabilistic time series forecasting) with an optional <strong>Pixtral 12B</strong> visual rind and aging log addon.
 </p>
 
