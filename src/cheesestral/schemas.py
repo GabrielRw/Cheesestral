@@ -28,6 +28,8 @@ class CaveConfig(BaseModel):
     dataset_source: str = "zenodo_15130001_cold_storage"
     has_matched_weather: bool = True
     has_humidity: bool = True
+    rated_compressor_amps: float | None = None
+    stale_sensor_minutes: int = 15
     sensor_ids: list[str]
 
     @model_validator(mode="before")
@@ -55,6 +57,7 @@ class TelemetryPoint(BaseModel):
     humidity_rh: float | None = None
     co2_ppm: float | None = None
     compressor_on: float | None = None
+    compressor_amps: float | None = None
     humidifier_on: float | None = None
     dew_point_c: float | None = None
     aux_temp_c: float | None = None
@@ -135,6 +138,9 @@ class AlertEvent(BaseModel):
         "condensation_risk",
         "hygrometer_drift",
         "threshold_excursion",
+        "sensor_offline",
+        "gateway_offline",
+        "compressor_current_anomaly",
     ]
     severity: Literal["info", "warning", "critical"]
     title: str
@@ -227,3 +233,54 @@ class ComplianceSummary(BaseModel):
     max_rh_pct: float
     alerts: list[AlertEvent] = Field(default_factory=list)
     rind_audits: list[RindAuditRecord] = Field(default_factory=list)
+
+
+class SensorPushReading(BaseModel):
+    """Inbound live telemetry payload pushed by an edge gateway or smart probe."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    sensor_id: str
+    temperature_c: float
+    humidity_rh: float | None = None
+    compressor_amps: float | None = None
+    compressor_on: float | None = None
+    humidifier_on: float | None = None
+    aux_temp_c: float | None = None
+    aux_power: float | None = None
+    timestamp: datetime | None = None
+
+
+class NotificationDeliveryRecord(BaseModel):
+    """Audit record for one alert dispatch attempt over relay, GSM, SMTP, or webhook."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    alert_id: str
+    cave_id: str
+    channel: Literal["local_relay", "gsm_sms", "smtp", "webhook"]
+    recipient: str
+    status: Literal[
+        "sent",
+        "dry_run",
+        "suppressed_cooldown",
+        "suppressed_quiet_hours",
+        "blocked_simulated",
+        "failed",
+    ]
+    escalated: bool = False
+    detail: str
+    created_at: datetime
+
+
+class ProbeHeartbeat(BaseModel):
+    """Live freshness snapshot for one environmental probe inside a monitored site."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    cave_id: str
+    sensor_id: str
+    last_seen_at: datetime | None = None
+    age_minutes: float | None = None
+    status: Literal["online", "stale", "offline"]

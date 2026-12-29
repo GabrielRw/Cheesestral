@@ -18,6 +18,7 @@ from cheesestral.schemas import (
     RindAuditRecord,
     TelemetryPoint,
     WeatherCovariatePoint,
+    NotificationDeliveryRecord,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -43,6 +44,8 @@ CREATE TABLE IF NOT EXISTS caves (
     dataset_source TEXT NOT NULL DEFAULT 'zenodo_15130001_cold_storage',
     has_matched_weather INTEGER NOT NULL DEFAULT 1,
     has_humidity INTEGER NOT NULL DEFAULT 1,
+    rated_compressor_amps REAL,
+    stale_sensor_minutes INTEGER NOT NULL DEFAULT 15,
     sensor_ids_json TEXT NOT NULL
 );
 
@@ -58,6 +61,7 @@ CREATE TABLE IF NOT EXISTS telemetry (
     dew_point_c REAL,
     aux_temp_c REAL,
     aux_power REAL,
+    compressor_amps REAL,
     PRIMARY KEY (cave_id, sensor_id, timestamp)
 );
 
@@ -133,6 +137,21 @@ CREATE TABLE IF NOT EXISTS rind_audits (
 
 CREATE INDEX IF NOT EXISTS idx_rind_audits_cave_created
     ON rind_audits (cave_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS notification_deliveries (
+    id TEXT PRIMARY KEY,
+    alert_id TEXT NOT NULL,
+    cave_id TEXT NOT NULL,
+    channel TEXT NOT NULL,
+    recipient TEXT NOT NULL,
+    status TEXT NOT NULL,
+    escalated INTEGER NOT NULL DEFAULT 0,
+    detail TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_notification_deliveries_lookup
+    ON notification_deliveries (alert_id, channel, created_at DESC);
 """
 
 _CAVE_MIGRATIONS: list[tuple[str, str]] = [
@@ -141,6 +160,8 @@ _CAVE_MIGRATIONS: list[tuple[str, str]] = [
     ("dataset_source", "TEXT NOT NULL DEFAULT 'zenodo_15130001_cold_storage'"),
     ("has_matched_weather", "INTEGER NOT NULL DEFAULT 1"),
     ("has_humidity", "INTEGER NOT NULL DEFAULT 1"),
+    ("rated_compressor_amps", "REAL"),
+    ("stale_sensor_minutes", "INTEGER NOT NULL DEFAULT 15"),
 ]
 
 _ALERT_MIGRATIONS: list[tuple[str, str]] = [
@@ -151,6 +172,7 @@ _ALERT_MIGRATIONS: list[tuple[str, str]] = [
 _TELEMETRY_MIGRATIONS: list[tuple[str, str]] = [
     ("aux_temp_c", "REAL"),
     ("aux_power", "REAL"),
+    ("compressor_amps", "REAL"),
 ]
 
 
@@ -261,19 +283,23 @@ def _ensure_nullable_cave_coords(conn: sqlite3.Connection) -> None:
             dataset_source TEXT NOT NULL DEFAULT 'zenodo_15130001_cold_storage',
             has_matched_weather INTEGER NOT NULL DEFAULT 1,
             has_humidity INTEGER NOT NULL DEFAULT 1,
+            rated_compressor_amps REAL,
+            stale_sensor_minutes INTEGER NOT NULL DEFAULT 15,
             sensor_ids_json TEXT NOT NULL
         );
         INSERT INTO caves_new (
             cave_id, name, cheese_style, target_temp_c, temp_tolerance_c,
             target_rh_pct, rh_tolerance_pct, latitude, longitude,
             wall_u_factor, wall_thermal_factor, wall_thermal_lag_hours,
-            dataset_source, has_matched_weather, has_humidity, sensor_ids_json
+            dataset_source, has_matched_weather, has_humidity,
+            rated_compressor_amps, stale_sensor_minutes, sensor_ids_json
         )
         SELECT
             cave_id, name, cheese_style, target_temp_c, temp_tolerance_c,
             target_rh_pct, rh_tolerance_pct, latitude, longitude,
             wall_u_factor, wall_thermal_factor, wall_thermal_lag_hours,
-            dataset_source, has_matched_weather, has_humidity, sensor_ids_json
+            dataset_source, has_matched_weather, has_humidity,
+            rated_compressor_amps, stale_sensor_minutes, sensor_ids_json
         FROM caves;
         DROP TABLE caves;
         ALTER TABLE caves_new RENAME TO caves;
@@ -288,8 +314,10 @@ def _ensure_nullable_telemetry_rh(conn: sqlite3.Connection) -> None:
         return
     has_aux_temp = "aux_temp_c" in info
     has_aux_power = "aux_power" in info
+    has_comp_amps = "compressor_amps" in info
     aux_temp_expr = "aux_temp_c" if has_aux_temp else "NULL"
     aux_power_expr = "aux_power" if has_aux_power else "NULL"
+    comp_amps_expr = "compressor_amps" if has_comp_amps else "NULL"
     conn.executescript(
         f"""
         CREATE TABLE telemetry_new (
@@ -304,17 +332,18 @@ def _ensure_nullable_telemetry_rh(conn: sqlite3.Connection) -> None:
             dew_point_c REAL,
             aux_temp_c REAL,
             aux_power REAL,
+            compressor_amps REAL,
             PRIMARY KEY (cave_id, sensor_id, timestamp)
         );
         INSERT INTO telemetry_new (
             cave_id, sensor_id, timestamp, temperature_c, humidity_rh,
             co2_ppm, compressor_on, humidifier_on, dew_point_c,
-            aux_temp_c, aux_power
+            aux_temp_c, aux_power, compressor_amps
         )
         SELECT
             cave_id, sensor_id, timestamp, temperature_c, humidity_rh,
             co2_ppm, compressor_on, humidifier_on, dew_point_c,
-            {aux_temp_expr}, {aux_power_expr}
+            {aux_temp_expr}, {aux_power_expr}, {comp_amps_expr}
         FROM telemetry;
         DROP TABLE telemetry;
         ALTER TABLE telemetry_new RENAME TO telemetry;
@@ -420,6 +449,18 @@ def _row_to_cave(row: sqlite3.Row) -> CaveConfig:
         kwargs["has_matched_weather"] = has_weather
     if "has_humidity" in fields:
         kwargs["has_humidity"] = has_humidity
+    if "rated_compressor_amps" in fields:
+        kwargs["rated_compressor_amps"] = (
+            float(row["rated_compressor_amps"])
+            if "rated_compressor_amps" in keys and row["rated_compressor_amps"] is not None
+            else None
+        )
+    if "stale_sensor_minutes" in fields:
+        kwargs["stale_sensor_minutes"] = (
+            int(row["stale_sensor_minutes"])
+            if "stale_sensor_minutes" in keys and row["stale_sensor_minutes"] is not None
+            else 15
+        )
     return CaveConfig(**kwargs)  # type: ignore[arg-type]
 
 
@@ -435,6 +476,8 @@ def upsert_caves(caves: Sequence[CaveConfig], db_path: Path | str | None = None)
         dataset_source = str(getattr(cave, "dataset_source", "zenodo_15130001_cold_storage"))
         has_weather = 1 if bool(getattr(cave, "has_matched_weather", True)) else 0
         has_humidity = 1 if bool(getattr(cave, "has_humidity", True)) else 0
+        rated_amps = getattr(cave, "rated_compressor_amps", None)
+        stale_mins = int(getattr(cave, "stale_sensor_minutes", 15))
         rows.append(
             (
                 cave.cave_id,
@@ -452,6 +495,8 @@ def upsert_caves(caves: Sequence[CaveConfig], db_path: Path | str | None = None)
                 dataset_source,
                 has_weather,
                 has_humidity,
+                float(rated_amps) if rated_amps is not None else None,
+                stale_mins,
                 json.dumps(list(cave.sensor_ids)),
             )
         )
@@ -462,8 +507,9 @@ def upsert_caves(caves: Sequence[CaveConfig], db_path: Path | str | None = None)
                 cave_id, name, cheese_style, target_temp_c, temp_tolerance_c,
                 target_rh_pct, rh_tolerance_pct, latitude, longitude,
                 wall_u_factor, wall_thermal_factor, wall_thermal_lag_hours,
-                dataset_source, has_matched_weather, has_humidity, sensor_ids_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                dataset_source, has_matched_weather, has_humidity,
+                rated_compressor_amps, stale_sensor_minutes, sensor_ids_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(cave_id) DO UPDATE SET
                 name = excluded.name,
                 cheese_style = excluded.cheese_style,
@@ -479,6 +525,8 @@ def upsert_caves(caves: Sequence[CaveConfig], db_path: Path | str | None = None)
                 dataset_source = excluded.dataset_source,
                 has_matched_weather = excluded.has_matched_weather,
                 has_humidity = excluded.has_humidity,
+                rated_compressor_amps = excluded.rated_compressor_amps,
+                stale_sensor_minutes = excluded.stale_sensor_minutes,
                 sensor_ids_json = excluded.sensor_ids_json
             """,
             rows,
@@ -511,6 +559,7 @@ def insert_telemetry(points: Sequence[TelemetryPoint], db_path: Path | str | Non
     for pt in points:
         aux_temp = getattr(pt, "aux_temp_c", None)
         aux_power = getattr(pt, "aux_power", None)
+        comp_amps = getattr(pt, "compressor_amps", None)
         rows.append(
             (
                 pt.cave_id,
@@ -524,6 +573,7 @@ def insert_telemetry(points: Sequence[TelemetryPoint], db_path: Path | str | Non
                 float(pt.dew_point_c) if pt.dew_point_c is not None else None,
                 float(aux_temp) if aux_temp is not None else None,
                 float(aux_power) if aux_power is not None else None,
+                float(comp_amps) if comp_amps is not None else None,
             )
         )
     with _session(resolved) as conn:
@@ -532,8 +582,8 @@ def insert_telemetry(points: Sequence[TelemetryPoint], db_path: Path | str | Non
             INSERT INTO telemetry (
                 cave_id, sensor_id, timestamp, temperature_c, humidity_rh,
                 co2_ppm, compressor_on, humidifier_on, dew_point_c,
-                aux_temp_c, aux_power
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                aux_temp_c, aux_power, compressor_amps
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(cave_id, sensor_id, timestamp) DO UPDATE SET
                 temperature_c = excluded.temperature_c,
                 humidity_rh = excluded.humidity_rh,
@@ -542,7 +592,8 @@ def insert_telemetry(points: Sequence[TelemetryPoint], db_path: Path | str | Non
                 humidifier_on = excluded.humidifier_on,
                 dew_point_c = excluded.dew_point_c,
                 aux_temp_c = excluded.aux_temp_c,
-                aux_power = excluded.aux_power
+                aux_power = excluded.aux_power,
+                compressor_amps = excluded.compressor_amps
             """,
             rows,
         )
@@ -567,6 +618,12 @@ def _row_to_telemetry(row: sqlite3.Row) -> TelemetryPoint:
         kwargs["aux_temp_c"] = float(row["aux_temp_c"]) if "aux_temp_c" in keys and row["aux_temp_c"] is not None else None
     if "aux_power" in fields:
         kwargs["aux_power"] = float(row["aux_power"]) if "aux_power" in keys and row["aux_power"] is not None else None
+    if "compressor_amps" in fields:
+        kwargs["compressor_amps"] = (
+            float(row["compressor_amps"])
+            if "compressor_amps" in keys and row["compressor_amps"] is not None
+            else None
+        )
     return TelemetryPoint(**kwargs)  # type: ignore[arg-type]
 
 
@@ -1152,3 +1209,158 @@ def build_compliance_summary(
         alerts=alerts,
         rind_audits=rind_audits,
     )
+
+
+def _row_to_delivery(row: sqlite3.Row) -> NotificationDeliveryRecord:
+    return NotificationDeliveryRecord(
+        id=row["id"],
+        alert_id=row["alert_id"],
+        cave_id=row["cave_id"],
+        channel=row["channel"],
+        recipient=row["recipient"],
+        status=row["status"],
+        escalated=bool(row["escalated"]),
+        detail=row["detail"],
+        created_at=_from_iso(row["created_at"]),
+    )
+
+
+def record_notification_delivery(
+    record: NotificationDeliveryRecord,
+    db_path: Path | str | None = None,
+) -> NotificationDeliveryRecord:
+    """Persist one outbound alert notification delivery attempt in SQLite."""
+    resolved = init_db(db_path)
+    with _session(resolved) as conn:
+        conn.execute(
+            """
+            INSERT INTO notification_deliveries (
+                id, alert_id, cave_id, channel, recipient,
+                status, escalated, detail, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                status = excluded.status,
+                escalated = excluded.escalated,
+                detail = excluded.detail
+            """,
+            (
+                record.id,
+                record.alert_id,
+                record.cave_id,
+                record.channel,
+                record.recipient,
+                record.status,
+                1 if record.escalated else 0,
+                record.detail,
+                _to_iso(record.created_at),
+            ),
+        )
+    return record
+
+
+def list_notification_deliveries(
+    cave_id: str | None = None,
+    alert_id: str | None = None,
+    limit: int = 50,
+    db_path: Path | str | None = None,
+) -> list[NotificationDeliveryRecord]:
+    """List outbound notification delivery audit records ordered newest first."""
+    resolved = init_db(db_path)
+    clauses: list[str] = []
+    params: list[object] = []
+    if cave_id is not None:
+        clauses.append("cave_id = ?")
+        params.append(cave_id)
+    if alert_id is not None:
+        clauses.append("alert_id = ?")
+        params.append(alert_id)
+
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    limit_sql = ""
+    if limit > 0:
+        limit_sql = "LIMIT ?"
+        params.append(int(limit))
+
+    query = f"SELECT * FROM notification_deliveries {where_sql} ORDER BY created_at DESC, rowid DESC {limit_sql}"
+    with _session(resolved) as conn:
+        rows = conn.execute(query, params).fetchall()
+    return [_row_to_delivery(row) for row in rows]
+
+
+def get_last_sent_delivery(
+    alert_id: str,
+    channel: str,
+    db_path: Path | str | None = None,
+) -> NotificationDeliveryRecord | None:
+    """Fetch the most recent sent or dry run delivery for an alert and channel."""
+    resolved = init_db(db_path)
+    with _session(resolved) as conn:
+        row = conn.execute(
+            """
+            SELECT * FROM notification_deliveries
+            WHERE alert_id = ?
+              AND channel = ?
+              AND status IN ('sent', 'dry_run')
+            ORDER BY created_at DESC, rowid DESC
+            LIMIT 1
+            """,
+            (alert_id, channel),
+        ).fetchone()
+    return _row_to_delivery(row) if row is not None else None
+
+
+def resolve_open_alerts(
+    cave_id: str,
+    category: str,
+    sensor_id: str | None = None,
+    resolution_note: str | None = None,
+    resolved_at: datetime | None = None,
+    db_path: Path | str | None = None,
+) -> int:
+    """Auto resolve matching open alerts and optionally log a corrective action entry."""
+    resolved = init_db(db_path)
+    resolved_dt = resolved_at or datetime.now(timezone.utc)
+    resolved_iso = _to_iso(resolved_dt)
+    note = (resolution_note or "Condition returned to normal operating bounds.").strip()
+
+    with _session(resolved) as conn:
+        if sensor_id is not None:
+            matching = conn.execute(
+                """
+                SELECT id FROM alerts
+                WHERE cave_id = ? AND category = ? AND COALESCE(sensor_id, '') = ? AND acknowledged = 0
+                """,
+                (cave_id, category, sensor_id),
+            ).fetchall()
+        else:
+            matching = conn.execute(
+                """
+                SELECT id FROM alerts
+                WHERE cave_id = ? AND category = ? AND acknowledged = 0
+                """,
+                (cave_id, category),
+            ).fetchall()
+
+        if not matching:
+            return 0
+
+        ids = [row["id"] for row in matching]
+        for alert_id in ids:
+            conn.execute(
+                """
+                UPDATE alerts
+                SET acknowledged = 1,
+                    corrective_action = COALESCE(corrective_action, ?),
+                    resolved_at = ?
+                WHERE id = ?
+                """,
+                (note, resolved_iso, alert_id),
+            )
+            conn.execute(
+                """
+                INSERT INTO corrective_actions (alert_id, action, created_at)
+                VALUES (?, ?, ?)
+                """,
+                (alert_id, note, resolved_iso),
+            )
+    return len(ids)

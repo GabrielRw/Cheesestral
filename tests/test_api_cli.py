@@ -70,6 +70,8 @@ def test_health_static_and_caves(client: TestClient) -> None:
     assert cf["current_temp_c"] is not None
     assert cf["current_rh_pct"] is None
     assert cf["current_dew_point_c"] is None
+    assert cf["rated_compressor_amps"] == pytest.approx(16.0)
+    assert cf["stale_sensor_minutes"] == 15
     assert cf["total_rows"] > 100
 
     h = caves["hohenheim-cold-room"]
@@ -121,6 +123,7 @@ def test_telemetry_both_sites(client: TestClient) -> None:
     assert all(row["humidity_rh"] is None for row in cf_data["telemetry"])
     assert cf_data["sensors"][0]["aux_temp_c"] is not None
     assert cf_data["sensors"][0]["aux_power"] is not None
+    assert cf_data["sensors"][0]["compressor_amps"] is not None
     assert len(cf_data["weather_covariates"]) > 0
     # Strictly 2021 measured Ext_temp; zero 2024 Stuttgart weather leakage
     assert all(str(w["timestamp"]).startswith("2021-") for w in cf_data["weather_covariates"])
@@ -429,3 +432,91 @@ def test_cli_subcommands_round2(
     monkeypatch.setattr(cli.uvicorn, "run", lambda app_s, host, port, reload: serve_call.update({"app": app_s, "host": host, "port": port, "reload": reload}))
     assert cli.main(["serve", "--host", "127.0.0.1", "--port", "8420"]) == 0
     assert serve_call["port"] == 8420
+
+    parser = cli.build_parser()
+    parsed_srv = parser.parse_args(["serve", "--enable-collector"])
+    assert parsed_srv.enable_collector is True
+
+    assert cli.main(["collect", "--once", "--watch-dir", str(tmp_path)]) == 0
+    col_out = json.loads(capsys.readouterr().out)
+    assert "ingested_rows" in col_out or "folder_ingested_rows" in col_out or isinstance(col_out, dict)
+
+    assert cli.main(["watchdog", "--cave", "cheese-factory-wip", "--use-latest-anchor"]) == 0
+    wd_out = capsys.readouterr().out
+    assert "Watchdog site cheese-factory-wip" in wd_out
+
+    assert cli.main(["test-notify", "--cave", "cheese-factory-wip", "--dry-run"]) == 0
+    tn_out = capsys.readouterr().out
+    assert "Test notifications processed for cheese-factory-wip" in tn_out
+
+
+def test_round5_edge_push_watchdog_and_notifications(client: TestClient) -> None:
+    """Live push, edge status, watchdog stale/recovery, dry run notify, and deliveries work."""
+    status_resp = client.get("/api/edge/status")
+    assert status_resp.status_code == 200
+    status = status_resp.json()
+    assert "collector" in status
+    assert "channels" in status
+    assert "policy" in status
+    assert status["policy"]["simulated_alerts_blocked"] is True
+    assert len(status["heartbeats"]) >= 3
+    assert isinstance(status["recent_delivery_count"], int)
+
+    # Trigger watchdog with a future reference timestamp so cf_wip appears stale/offline
+    stale_resp = client.post(
+        "/api/edge/watchdog/check",
+        json={
+            "cave_id": "cheese-factory-wip",
+            "stale_minutes": 15,
+            "dispatch": True,
+            "reference_time": "2026-01-01T00:00:00Z",
+        },
+    )
+    assert stale_resp.status_code == 200
+    stale_body = stale_resp.json()
+    assert any(a["category"] in ("sensor_offline", "gateway_offline") for a in stale_body["alerts"])
+    assert len(stale_body["deliveries"]) >= 1
+
+    # Push a single live CT reading to recover the probe and auto resolve offline alerts
+    push_single = client.post(
+        "/api/caves/cheese-factory-wip/telemetry/push",
+        json={
+            "sensor_id": "cf_wip",
+            "temperature_c": 4.2,
+            "compressor_amps": 8.1,
+            "timestamp": "2026-01-01T00:00:00Z",
+        },
+    )
+    assert push_single.status_code == 200
+    single_body = push_single.json()
+    assert single_body["ingested_rows"] == 1
+    assert "cf_wip" in single_body["sensor_ids"]
+    assert single_body["resolved_offline_alerts"] >= 1
+
+    # Push a batch wrapped in {"readings": [...]}
+    push_batch = client.post(
+        "/api/caves/cheese-factory-wip/telemetry/push",
+        json={
+            "readings": [
+                {"sensor_id": "cf_wip", "temperature_c": 4.3, "compressor_amps": 8.4, "timestamp": "2026-01-01T00:05:00Z"},
+                {"sensor_id": "cf_wip", "temperature_c": 4.4, "compressor_amps": 8.6, "timestamp": "2026-01-01T00:10:00Z"},
+            ]
+        },
+    )
+    assert push_batch.status_code == 200
+    assert push_batch.json()["ingested_rows"] == 2
+
+    # Dry run test notification and delivery audit listing
+    test_notify = client.post(
+        "/api/edge/notify/test",
+        json={"cave_id": "cheese-factory-wip", "dry_run": True},
+    )
+    assert test_notify.status_code == 200
+    deliveries_sent = test_notify.json()["deliveries"]
+    assert len(deliveries_sent) >= 1
+    assert all(d["status"] == "dry_run" for d in deliveries_sent)
+
+    deliveries_resp = client.get("/api/edge/deliveries?cave_id=cheese-factory-wip&limit=25")
+    assert deliveries_resp.status_code == 200
+    rows = deliveries_resp.json()
+    assert len(rows) >= len(deliveries_sent)

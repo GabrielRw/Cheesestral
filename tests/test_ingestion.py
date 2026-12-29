@@ -23,10 +23,12 @@ from cheesestral.ingestion.datasets import (
     inject_compressor_drift,
     inject_condensation_event,
     inject_cooling_humidifier_conflict,
+    inject_dead_compressor_fault,
     inject_hygrometer_drift,
     inject_incipient_compressor_drift,
     inject_incipient_condensation,
     inject_incipient_conflict,
+    inject_incipient_ct_compressor_fault,
     inject_incipient_hygrometer_drift,
     load_cheese_factory_telemetry,
     load_cheese_factory_weather,
@@ -52,6 +54,7 @@ def test_hohenheim_raw_unscaled_matches_overview_and_no_fake_actuators() -> None
     # Real door zone precursor mean temperature from SENSOR01 and SENSOR02.
     assert all(p.aux_temp_c is not None for p in points)
     assert all(p.aux_power is None for p in points)
+    assert all(p.compressor_amps is None for p in points)
 
     # Verify zero amplitude damping by comparing SENSOR06 raw mean against overview.csv.
     ov = pd.read_csv(ZENODO_DIR / "overview.csv", sep=";").set_index("Sensor")
@@ -75,6 +78,7 @@ def test_hospital_ahu03_independent_dataset_and_real_valve_channel() -> None:
     assert all(p.humidifier_on is None for p in points)
     assert all(p.aux_temp_c is None for p in points)
     assert all(p.aux_power is not None and 0.0 <= p.aux_power <= 1.0 for p in points)
+    assert all(p.compressor_amps is None for p in points)
     assert any(p.aux_power > 0.0 for p in points)
 
     hohenheim_cfg = DEFAULT_CAVE_MAP["hohenheim-cold-room"]
@@ -191,11 +195,26 @@ def test_cheese_factory_wip_real_telemetry_ambient_and_cridb_images() -> None:
     assert all(p.dew_point_c is None for p in pts)
     assert all(p.humidifier_on is None for p in pts)
     assert all(p.compressor_on is not None and 0.0 <= p.compressor_on <= 1.0 for p in pts)
+    assert all(p.compressor_amps is not None and p.compressor_amps >= 0.0 for p in pts)
+    assert cave.rated_compressor_amps == 16.0
+    assert cave.stale_sensor_minutes == 15
     assert all(p.aux_temp_c is not None for p in pts)
     assert all(p.aux_power is not None and 0.0 <= p.aux_power <= 1.0 for p in pts)
     assert DEFAULT_TIMESTRAL_MODEL_ID == "mistralai/Timestral-28M"
     assert LIGHTWEIGHT_TIMESTRAL_MODEL_ID == "mistralai/Timestral-5M"
     assert FALLBACK_TIMESTRAL_MODEL_ID == "mistralai/Timestral-5M"
+
+    # Verify incipient CT compressor fault and breaker trip fault overlays.
+    ct_fault = inject_incipient_ct_compressor_fault(pts[-160:], onset_idx=80, step_minutes=15)
+    assert ct_fault[0].compressor_amps == pts[-160].compressor_amps
+    assert ct_fault[96].compressor_amps > pts[-160 + 96].compressor_amps + 1.5
+    assert ct_fault[96].temperature_c == pts[-160 + 96].temperature_c
+    assert ct_fault[-1].temperature_c > pts[-1].temperature_c + 1.0
+
+    dead = inject_dead_compressor_fault(pts[-160:], onset_idx=80, step_minutes=15)
+    assert dead[80].compressor_amps == 0.0
+    assert dead[80].compressor_on == 0.0
+    assert dead[-1].temperature_c > pts[-1].temperature_c + 5.0
     temps = [p.temperature_c for p in pts]
     assert min(temps) < 1.0 and max(temps) > 12.0
 

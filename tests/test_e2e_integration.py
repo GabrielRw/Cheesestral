@@ -639,6 +639,66 @@ def test_round2_backtest_fields_and_api_isolation(tmp_path: Path, monkeypatch: p
         assert "source_attribution" in cr_json["metrics"]
         assert _find_prose_dash_issues(cr_json["summary"]) == []
 
+        # Round 5 real CT compressor_amps, push, watchdog, dry run notify, and deliveries
+        cf = get_cave_config("cheese-factory-wip")
+        assert cf.rated_compressor_amps == 16.0
+        cf_pts = load_cave_telemetry("cheese-factory-wip", max_steps=200)
+        assert any(p.compressor_amps is not None for p in cf_pts)
+
+        # Confirm detect_compressor_current_anomaly catches dead compressor & stays quiet on clean
+        from cheesestral.forecasting import detect_compressor_current_anomaly
+        from cheesestral.ingestion.datasets import inject_dead_compressor_fault
+
+        cf_clean_fc = forecast_cave(cf, cf_pts, weather=load_cached_weather("cheese-factory-wip"), horizon_hours=16)
+        assert detect_compressor_current_anomaly(cf, cf_clean_fc, cf_pts) == []
+        dead_pts = inject_dead_compressor_fault(cf_pts, onset_idx=len(cf_pts) - 24)
+        dead_fc = forecast_cave(cf, dead_pts, weather=load_cached_weather("cheese-factory-wip"), horizon_hours=16)
+        dead_alerts = detect_compressor_current_anomaly(cf, dead_fc, dead_pts, simulated=True)
+        assert dead_alerts and dead_alerts[0].category == "compressor_current_anomaly"
+        assert dead_alerts[0].simulated is True
+
+        # Confirm AlertDispatcher hard blocks simulated alerts
+        from cheesestral.edge.notifier import AlertDispatcher
+
+        dispatcher = AlertDispatcher()
+        blocked = dispatcher.dispatch(dead_alerts, db_path=db_path, dry_run=True)
+        assert blocked and all(rec.status == "blocked_simulated" for rec in blocked)
+
+        edge_status = client.get("/api/edge/status")
+        assert edge_status.status_code == 200
+        es_json = edge_status.json()
+        assert es_json["policy"]["simulated_alerts_blocked"] is True
+        assert set(es_json["channels"].keys()) == {"local_relay", "gsm_sms", "smtp", "webhook"}
+
+        push_resp = client.post(
+            "/api/caves/cheese-factory-wip/telemetry/push",
+            json={"sensor_id": "cf_wip", "temperature_c": 4.2, "compressor_amps": 9.4},
+        )
+        assert push_resp.status_code == 200
+        assert push_resp.json()["ingested_rows"] == 1
+        t_after = client.get("/api/caves/cheese-factory-wip/telemetry?hours=24").json()
+        assert t_after["sensors"][0]["compressor_amps"] == pytest.approx(9.4, abs=1e-3)
+
+        wd_resp = client.post(
+            "/api/edge/watchdog/check",
+            json={"cave_id": "cheese-factory-wip", "use_latest_anchor": True, "dispatch": False},
+        )
+        assert wd_resp.status_code == 200
+        assert len(wd_resp.json()["heartbeats"]) >= 1
+
+        notify_resp = client.post(
+            "/api/edge/notify/test",
+            json={"cave_id": "cheese-factory-wip", "dry_run": True},
+        )
+        assert notify_resp.status_code == 200
+        assert len(notify_resp.json()["deliveries"]) >= 1
+
+        deliveries_resp = client.get("/api/edge/deliveries?cave_id=cheese-factory-wip&limit=25")
+        assert deliveries_resp.status_code == 200
+        assert len(deliveries_resp.json()) >= 1
+        for d in deliveries_resp.json():
+            assert _find_prose_dash_issues(d["detail"]) == []
+
 
 def test_prose_audit_across_web_and_readme() -> None:
     readme_text = (REPO_ROOT / "README.md").read_text(encoding="utf-8")

@@ -829,3 +829,134 @@ def test_round4_aux_columns_roundtrip_and_migration(tmp_path: Path) -> None:
         conn.close()
         assert "aux_temp_c" in cols
         assert "aux_power" in cols
+
+
+def test_round5_compressor_amps_and_notification_deliveries(tmp_path: Path) -> None:
+    import sqlite3
+
+    from cheesestral.compliance.haccp import (
+        get_last_sent_delivery,
+        list_notification_deliveries,
+        record_notification_delivery,
+        resolve_open_alerts,
+    )
+    from cheesestral.schemas import NotificationDeliveryRecord
+
+    db_path = tmp_path / "legacy_round5.db"
+    conn = sqlite3.connect(db_path)
+    conn.executescript(
+        """
+        CREATE TABLE caves (
+            cave_id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            cheese_style TEXT NOT NULL,
+            target_temp_c REAL NOT NULL,
+            temp_tolerance_c REAL NOT NULL,
+            target_rh_pct REAL NOT NULL,
+            rh_tolerance_pct REAL NOT NULL,
+            latitude REAL,
+            longitude REAL,
+            wall_u_factor REAL NOT NULL DEFAULT 0.06,
+            sensor_ids_json TEXT NOT NULL
+        );
+        CREATE TABLE telemetry (
+            cave_id TEXT NOT NULL,
+            sensor_id TEXT NOT NULL,
+            timestamp TEXT NOT NULL,
+            temperature_c REAL NOT NULL,
+            humidity_rh REAL,
+            co2_ppm REAL,
+            compressor_on REAL,
+            humidifier_on REAL,
+            dew_point_c REAL,
+            PRIMARY KEY (cave_id, sensor_id, timestamp)
+        );
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    init_db(db_path)
+
+    cave = CaveConfig(
+        cave_id="cheese-factory-wip",
+        name="Cheese Factory WIP Cold Room",
+        cheese_style="Artisan cheese WIP storage",
+        target_temp_c=4.0,
+        temp_tolerance_c=2.5,
+        target_rh_pct=0.0,
+        rh_tolerance_pct=0.0,
+        latitude=None,
+        longitude=None,
+        wall_u_factor=0.06,
+        wall_thermal_factor=0.06,
+        wall_thermal_lag_hours=12.0,
+        dataset_source="cheese_factory_wip_2021",
+        has_matched_weather=True,
+        has_humidity=False,
+        rated_compressor_amps=16.0,
+        stale_sensor_minutes=15,
+        sensor_ids=["cf_wip"],
+    )
+    upsert_caves([cave], db_path=db_path)
+    loaded_cave = get_cave("cheese-factory-wip", db_path=db_path)
+    assert loaded_cave is not None
+    assert loaded_cave.rated_compressor_amps == pytest.approx(16.0)
+    assert loaded_cave.stale_sensor_minutes == 15
+
+    now = datetime(2026, 4, 1, 12, 0, tzinfo=timezone.utc)
+    pt = TelemetryPoint(
+        timestamp=now,
+        cave_id="cheese-factory-wip",
+        sensor_id="cf_wip",
+        temperature_c=4.1,
+        humidity_rh=None,
+        compressor_on=0.5,
+        compressor_amps=14.2,
+    )
+    insert_telemetry([pt], db_path=db_path)
+    loaded_pts = get_telemetry("cheese-factory-wip", db_path=db_path)
+    assert len(loaded_pts) == 1
+    assert loaded_pts[0].compressor_amps == pytest.approx(14.2)
+
+    save_alerts(
+        [
+            AlertEvent(
+                id="al_r5",
+                cave_id="cheese-factory-wip",
+                created_at=now,
+                category="sensor_offline",
+                severity="warning",
+                title="Sensor cf_wip stale",
+                detail="No reading received.",
+                sensor_id="cf_wip",
+            )
+        ],
+        db_path=db_path,
+    )
+    dlv = NotificationDeliveryRecord(
+        id="dlv_r5_1",
+        alert_id="al_r5",
+        cave_id="cheese-factory-wip",
+        channel="gsm_sms",
+        recipient="+15550100",
+        status="sent",
+        escalated=False,
+        detail="Sent via modem.",
+        created_at=now,
+    )
+    record_notification_delivery(dlv, db_path=db_path)
+    assert len(list_notification_deliveries(cave_id="cheese-factory-wip", db_path=db_path)) == 1
+    last_sent = get_last_sent_delivery("al_r5", "gsm_sms", db_path=db_path)
+    assert last_sent is not None and last_sent.id == "dlv_r5_1"
+
+    resolved_n = resolve_open_alerts(
+        cave_id="cheese-factory-wip",
+        category="sensor_offline",
+        sensor_id="cf_wip",
+        resolution_note="Probe resumed reporting.",
+        resolved_at=now + timedelta(minutes=5),
+        db_path=db_path,
+    )
+    assert resolved_n == 1
+    assert list_alerts("cheese-factory-wip", include_acknowledged=False, db_path=db_path) == []

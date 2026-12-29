@@ -193,6 +193,7 @@ def aggregate_cave_telemetry(
             "temperature_c": float(p.temperature_c),
             "humidity_rh": float(p.humidity_rh) if p.humidity_rh is not None else np.nan,
             "compressor_on": float(p.compressor_on) if p.compressor_on is not None else np.nan,
+            "compressor_amps": float(p.compressor_amps) if getattr(p, "compressor_amps", None) is not None else np.nan,
             "humidifier_on": float(p.humidifier_on) if p.humidifier_on is not None else np.nan,
             "aux_temp_c": float(p.aux_temp_c) if getattr(p, "aux_temp_c", None) is not None else np.nan,
             "aux_power": float(p.aux_power) if getattr(p, "aux_power", None) is not None else np.nan,
@@ -213,6 +214,7 @@ def aggregate_cave_telemetry(
             "rh_mean": grouped["humidity_rh"].mean(),
             "rh_spread": grouped["humidity_rh"].max() - grouped["humidity_rh"].min(),
             "compressor_on": grouped["compressor_on"].mean(),
+            "compressor_amps": grouped["compressor_amps"].mean(),
             "humidifier_on": grouped["humidifier_on"].mean(),
             "aux_temp_c": grouped["aux_temp_c"].mean(),
             "aux_power": grouped["aux_power"].mean(),
@@ -494,6 +496,8 @@ class TimestralEngine:
             channels.append(_fill_array(agg["rh_spread"].to_numpy(), 0.0))
         if agg["compressor_on"].notna().any():
             channels.append(_fill_array(agg["compressor_on"].to_numpy(), 0.0))
+        if "compressor_amps" in agg.columns and agg["compressor_amps"].notna().any():
+            channels.append(_fill_array(agg["compressor_amps"].to_numpy(), 0.0))
         if agg["humidifier_on"].notna().any():
             channels.append(_fill_array(agg["humidifier_on"].to_numpy(), 0.0))
         if "aux_temp_c" in agg.columns and agg["aux_temp_c"].notna().any():

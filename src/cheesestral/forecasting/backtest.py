@@ -25,6 +25,7 @@ from cheesestral.ingestion.datasets import (
     inject_incipient_compressor_drift,
     inject_incipient_condensation,
     inject_incipient_conflict,
+    inject_incipient_ct_compressor_fault,
     inject_incipient_hygrometer_drift,
     load_cave_telemetry,
     load_real_event_windows,
@@ -151,11 +152,13 @@ def _evaluate_ablation_variant(
     latencies: list[float] = []
     traces: list[dict] = []
 
-    categories = (
+    has_ct_amps = bool("compressor_amps" in agg.columns and agg["compressor_amps"].notna().any())
+    base_cats = (
         ("compressor_drift", "cooling_humidifier_conflict", "condensation_risk", "hygrometer_drift")
         if use_humidity
         else ("compressor_drift",)
     )
+    categories = base_cats + (("compressor_current_anomaly",) if has_ct_amps else ())
     fp_counts = {cat: 0 for cat in categories}
     model_used_label = baseline.model_name
     actually_used_weather = False
@@ -452,48 +455,67 @@ def _replay_incipient_fault_scenarios(
             wall_t = t_vals
         return wall_t - dp_vals, list(f_agg.index)
 
-    specs = [
-        (
-            "compressor_drift",
-            "compressor_drift",
-            lambda pts: inject_incipient_compressor_drift(
-                pts, onset_idx=local_onset, slope_c_per_hour=0.14, step_minutes=resolved_step
+    has_ct_amps = any(getattr(p, "compressor_amps", None) is not None for p in base_slice)
+    specs: list[tuple[str, str, object]] = []
+    if has_ct_amps:
+        specs.append(
+            (
+                "compressor_current_anomaly",
+                "compressor_current_anomaly",
+                lambda pts: inject_incipient_ct_compressor_fault(
+                    pts,
+                    onset_idx=local_onset,
+                    amps_creep_per_hour=0.85,
+                    temp_lag_hours=8.0,
+                    temp_slope_c_per_hour=0.22,
+                    step_minutes=resolved_step,
+                ),
+            )
+        )
+    specs.extend(
+        [
+            (
+                "compressor_drift",
+                "compressor_drift",
+                lambda pts: inject_incipient_compressor_drift(
+                    pts, onset_idx=local_onset, slope_c_per_hour=0.14, step_minutes=resolved_step
+                ),
             ),
-        ),
-        (
-            "cooling_humidifier_conflict",
-            "cooling_humidifier_conflict",
-            lambda pts: inject_incipient_conflict(
-                pts,
-                onset_idx=local_onset,
-                temp_amp_max_c=1.2,
-                rh_amp_max_pct=11.0,
-                ramp_hours=12.0,
-                step_minutes=resolved_step,
+            (
+                "cooling_humidifier_conflict",
+                "cooling_humidifier_conflict",
+                lambda pts: inject_incipient_conflict(
+                    pts,
+                    onset_idx=local_onset,
+                    temp_amp_max_c=1.2,
+                    rh_amp_max_pct=11.0,
+                    ramp_hours=12.0,
+                    step_minutes=resolved_step,
+                ),
             ),
-        ),
-        (
-            "condensation_risk",
-            "condensation_risk",
-            lambda pts: inject_incipient_condensation(
-                pts,
-                onset_idx=local_onset,
-                rh_slope_pct_per_hour=1.4,
-                temp_slope_c_per_hour=0.06,
-                step_minutes=resolved_step,
+            (
+                "condensation_risk",
+                "condensation_risk",
+                lambda pts: inject_incipient_condensation(
+                    pts,
+                    onset_idx=local_onset,
+                    rh_slope_pct_per_hour=1.4,
+                    temp_slope_c_per_hour=0.06,
+                    step_minutes=resolved_step,
+                ),
             ),
-        ),
-        (
-            "hygrometer_drift",
-            "hygrometer_drift",
-            lambda pts: inject_incipient_hygrometer_drift(
-                pts,
-                onset_idx=local_onset,
-                rh_slope_pct_per_hour=-1.2,
-                step_minutes=resolved_step,
+            (
+                "hygrometer_drift",
+                "hygrometer_drift",
+                lambda pts: inject_incipient_hygrometer_drift(
+                    pts,
+                    onset_idx=local_onset,
+                    rh_slope_pct_per_hour=-1.2,
+                    step_minutes=resolved_step,
+                ),
             ),
-        ),
-    ]
+        ]
+    )
 
     results: list[dict] = []
     upper_temp_limit = cave.target_temp_c + cave.temp_tolerance_c
@@ -544,6 +566,15 @@ def _replay_incipient_fault_scenarios(
             breached = post[post["temp_mean"] > upper_temp_limit]
             if len(breached):
                 t_breach = breached.index[0].to_pydatetime()
+        elif expected_cat == "compressor_current_anomaly":
+            # Require two consecutive steps above ceiling to exclude single defrost blips
+            f_agg, _ = aggregate_cave_telemetry(faulty, step_minutes=resolved_step)
+            post = f_agg.iloc[local_onset:]
+            above = (post["temp_mean"] > upper_temp_limit).to_numpy(dtype=bool)
+            for k in range(len(above) - 1):
+                if above[k] and above[k + 1]:
+                    t_breach = post.index[k].to_pydatetime()
+                    break
         elif expected_cat == "condensation_risk":
             margins, idx_list = _actual_margin_series(faulty)
             for k in range(local_onset, len(margins)):

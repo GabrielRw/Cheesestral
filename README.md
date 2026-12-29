@@ -8,9 +8,18 @@
 
 Every core workflow executes offline on commodity CPU hardware inside rural creamery cellars with zero external CDN dependencies and zero required cloud accounts. Full project research, dataset surveys, and scientific iteration history live in [docs/RESEARCH.md](docs/RESEARCH.md).
 
+## Models Used
+
+| Icon | Model | Role in Cheesestral | Weights / Links |
+| :--- | :--- | :--- | :--- |
+| <img src="assets/models/timestral_icon.svg" alt="Mistral Timestral icon" width="64" height="64"> | **Mistral Timestral** (`Timestral-28M` default, `Timestral-5M` lightweight) | Core zero shot probabilistic climate and CT current forecasting on local CPU | [Timestral collection](https://huggingface.co/collections/mistralai/timestral) |
+| <img src="assets/models/pixtral_icon.svg" alt="Mistral Pixtral 12B icon" width="64" height="64"> | **Mistral Pixtral 12B** (optional addon, `mistralai/Pixtral-12B-2409` or Mistral API, plus offline CV fallback) | Comparative visual rind and aging log inspection | [Pixtral 12B](https://huggingface.co/mistralai/Pixtral-12B-2409) |
+
+Model icons sourced from official Mistral AI brand assets (`https://mistral.ai/fr/brand/`).
+
 ## Why Mistral Timestral and Optional Pixtral 12B
 
-* **Mistral Timestral Core (`Timestral-28M` default, `Timestral-5M` lightweight)**: Delivers roughly 90% of real creamery reliability value on CPU with zero retraining. Uses Decoupled Horizon Forecasting, native multivariate targets (temperature, relative humidity, and dew point), past only auxiliary sensors, known future weather and calendar covariates, and probabilistic P10, P50, and P90 uncertainty bands.
+* **Mistral Timestral Core (`Timestral-28M` default, `Timestral-5M` lightweight)**: Accounts for roughly 90% of the *value split* between time series forecasting and visual inspection (not an uptime ceiling), running locally on CPU with zero retraining. Uses Decoupled Horizon Forecasting, native multivariate targets (temperature, relative humidity, and dew point), past only auxiliary sensors, real compressor amperage, known future weather and calendar covariates, and probabilistic P10, P50, and P90 uncertainty bands.
 * **Optional Pixtral 12B Visual Addon**: Supports IP67 sentinel cameras aimed at canary zones, routine phone flip snapshots, or single robot arm cameras. Runs against a local OpenAI compatible `mistralai/Pixtral-12B-2409` endpoint, the Mistral API, or a completely offline Pillow and NumPy comparative visual fallback tested on real CR IDB ripening wheels. Automated surface change scores assist routine affinage logging and staff training, and do not replace expert affinage grading.
 
 ## Architecture Overview
@@ -21,8 +30,11 @@ Cheesestral separates its deterministic local CPU core from the optional multimo
 2. Causal split conformal quantile calibration: adjusts `[P10, P90]` prediction intervals online using strictly past nonconformity residuals (`s_i = max(q10_i - y_i, y_i - q90_i)`) with zero future leakage while preserving physical ordering (`dew_point <= temperature`, `RH` in `[0, 100]`, monotonic quantiles).
 3. Early warning CUSUM anomaly detectors: combines a 2 hour rolling median smoother, causal 24 hour lagged diurnal residuals, positive one sided CUSUM, and 18 hour local slope with 96 hour trend confirmation on `compressor_drift`; commissioning offset removal (earliest 35% baseline) plus two sided CUSUM on `hygrometer_drift`; fast 5 hour anti phase hunting detection on `cooling_humidifier_conflict`; and causal lagged wall thermal modeling (`wall_thermal_factor`, `wall_thermal_lag_hours`) on `condensation_risk`.
 4. Backtest Visual Explorer: renders interactive dual panel offline SVG curves right inside the dashboard, supporting both All Windows Overview (stitched rolling curves plus grouped per window MAE bars with coverage labels) and Single Window inspection (`W1..WN` context line, origin divider, ground truth actual curve, P10 to P90 sunrise fan, Timestral 28M P50, optional Timestral 5M P50, optional Statistical Baseline P50, Out of Band Miss diamonds, and signed residual error profile bars).
-5. Compliance isolation and storage: persists telemetry (including nullable `humidity_rh`, `aux_temp_c`, and `aux_power`) and alerts in local SQLite (`data/cheesestral.db`) with cached DDL initialization, indexed KPI aggregation queries, stateful open incident deduplication (`occurrence_count`, `last_seen_at`), and strict exclusion of simulated preview alerts from both SQLite and ReportLab HACCP PDF exports.
-6. Optional Pixtral 12B visual rind and aging log layer: accepts sentinel camera, phone flip snapshot, and robot arm capture modes. Supports `local_openai`, `mistral_api`, or `offline_cv` tested directly on real CR IDB Podda Granarolo ripening wheels (Day 18 versus Day 30).
+5. Compliance isolation and storage: persists telemetry (including nullable `humidity_rh`, `compressor_amps`, `aux_temp_c`, and `aux_power`), alerts, and notification delivery logs in local SQLite (`data/cheesestral.db`) with cached DDL initialization, indexed KPI aggregation queries, stateful open incident deduplication (`occurrence_count`, `last_seen_at`), and strict exclusion of simulated preview alerts from both SQLite and ReportLab HACCP PDF exports.
+6. Live edge collector and stale watchdog (`src/cheesestral/edge/`): combines `ModbusTcpReader` (pure Python socket MBAP plus FC03 and FC04 register polling), `WatchedFolderCollector` (CSV and JSON drop folder archiving to `processed/` or `failed/`), HTTP push ingestion (`POST /api/caves/{cave_id}/telemetry/push`), and an optional MQTT subscriber adapter (`MqttSubscriberAdapter`). `evaluate_site_heartbeats` emits `sensor_offline` and critical `gateway_offline` alerts when feeds stall and auto resolves them when fresh readings arrive.
+7. Upstream CT clamp compressor current diagnostics: reads real measured `compressor_amps` from `WIP_current` on `cheese-factory-wip` (`rated_compressor_amps=16.0`) inside `detect_compressor_current_anomaly`, catching dead compressors (`0.0 A` with rising temperature), locked rotor overcurrent, and sustained amperage creep (`+3.5 h` verified pre breach lead time and `0.0%` clean FPR across both 4 and 8 rolling windows).
+8. Offline outbound alerting (`AlertDispatcher`): supports `LocalRelayChannel` (GPIO, sysfs, or dry run buzzer relay), pure Python AT command `GsmSmsChannel`, `SmtpEmailChannel` (STARTTLS), and `WebhookChannel` (ntfy, Pushover, or Slack). Hard blocks `simulated=True` alerts (`blocked_simulated`), enforces cooldown suppression, enforces quiet hours while allowing `critical` alerts to bypass, and escalates unacknowledged critical alerts prioritizing SMS and local relay.
+9. Optional Pixtral 12B visual rind and aging log layer: accepts sentinel camera, phone flip snapshot, and robot arm capture modes. Supports `local_openai`, `mistral_api`, or `offline_cv` tested directly on real CR IDB Podda Granarolo ripening wheels (Day 18 versus Day 30).
 
 ## Verified Round 4 Unscaled Benchmarks (Before vs After Round 3)
 
@@ -75,6 +87,7 @@ Key improvements: Temp MAE dropped `14.1%` (`1.666 C` to `1.430 C`, `2.5x` bette
 | Hohenheim `condensation_risk` clean FPR | 25.0% | 12.5% | Sustained margin check under real Stuttgart lows |
 | Hohenheim `condensation_risk` lead time | +16.5 h | +11.5 h | Positive pre breach early warning achieved |
 | Hohenheim `compressor_drift` / `conflict` FPR | 0.0% / 0.0% | 0.0% / 0.0% | Quiet on clean baseline windows |
+| Cheese Factory `compressor_current_anomaly` | N/A | 0.0% FPR / +3.5 h lead | Verified Round 5 upstream CT clamp diagnostics on real `WIP_current` |
 | Cheese Factory `compressor_drift` clean FPR | 0.0% | 0.0% | Real defrost spikes recall `8 / 8 (100.0%)` |
 | Hospital AHU03 `compressor_drift` clean FPR | 25.0% | 12.5% | `conflict`, `condensation`, `hygrometer` all `0.0%` |
 | Hospital AHU03 real fault recall | 1 / 2 (50.0%) | 2 / 2 (100.0%) | Both `damper_fault` and `valve_fault` detected |
@@ -99,12 +112,15 @@ uv pip install --python .venv/bin/python -e .
 .venv/bin/cheesestral backtest --cave hospital-ahu03 --windows 8
 .venv/bin/cheesestral export-haccp --cave cheese-factory-wip --days 7 --output report.pdf
 .venv/bin/cheesestral inspect-rind --cave hohenheim-cold-room --batch BATCH_001 --before data/sample/rind_photos/cridb_day18_wheel.jpg --after data/sample/rind_photos/cridb_day30_wheel.jpg --mode phone_flip
-.venv/bin/cheesestral serve --host 127.0.0.1 --port 8420
+.venv/bin/cheesestral collect --once
+.venv/bin/cheesestral watchdog --cave cheese-factory-wip --notify
+.venv/bin/cheesestral test-notify --cave cheese-factory-wip --dry-run
+.venv/bin/cheesestral serve --host 127.0.0.1 --port 8420 --enable-collector
 ```
 
 ### Verify Installation
 
-Run the full automated test suite (33 unit, integration, API, CLI, compliance isolation, and prose audit tests):
+Run the full automated test suite (41 unit, integration, edge operations, API, CLI, compliance isolation, and prose audit tests):
 
 ```bash
 .venv/bin/pytest -v
@@ -124,7 +140,8 @@ src/cheesestral/
   schemas.py         Shared Pydantic v2 domain models with auxiliary sensor fields
   ingestion/         Cheese factory, Zenodo 15130001 and 23401404 loaders, Open Meteo, CSV parsers
   forecasting/       Causal wall lag physics, Timestral 28M/5M, calendar/conformal, CUSUM detectors
-  compliance/        Cached SQLite HACCP store with nullable migrations and ReportLab PDF exporter
+  compliance/        Cached SQLite HACCP store, delivery logs, and ReportLab PDF exporter
+  edge/              Modbus TCP, watched folder, push collector, watchdog, and offline notifiers
   vision/            Optional Pixtral 12B and offline CR IDB visual rind inspector
   api/               FastAPI REST application, backtest cache, upload guards, simulation isolation
   cli.py             Command line interface

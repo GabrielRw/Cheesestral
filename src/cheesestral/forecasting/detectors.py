@@ -718,6 +718,212 @@ def detect_threshold_excursions(
     return alerts
 
 
+def detect_compressor_current_anomaly(
+    cave: CaveConfig,
+    forecast: ForecastResult,
+    telemetry: Sequence[TelemetryPoint],
+    simulated: bool = False,
+) -> list[AlertEvent]:
+    """Detect upstream CT clamp compressor faults before room temperature breaches.
+
+    Supports three modes when at least 12 real compressor_amps readings exist:
+    Mode A (dead compressor or tripped breaker), Mode B (overcurrent or locked
+    rotor), and Mode C (sustained amperage creep relative to baseline).
+    """
+    if not telemetry:
+        return []
+
+    rows = sorted(
+        [
+            (
+                _to_utc(p.timestamp),
+                float(p.compressor_amps),
+                float(p.temperature_c),
+            )
+            for p in telemetry
+            if getattr(p, "compressor_amps", None) is not None and np.isfinite(p.compressor_amps)
+        ],
+        key=lambda item: item[0],
+    )
+    if len(rows) < 12:
+        return []
+
+    # Collapse multi probe timestamps into one mean reading per timestamp
+    grouped_a: dict[datetime, list[float]] = {}
+    grouped_t: dict[datetime, list[float]] = {}
+    for ts, amp, temp in rows:
+        grouped_a.setdefault(ts, []).append(amp)
+        grouped_t.setdefault(ts, []).append(temp)
+
+    ordered_ts = sorted(grouped_a.keys())
+    if len(ordered_ts) < 12:
+        return []
+
+    amps = np.array([float(np.mean(grouped_a[ts])) for ts in ordered_ts], dtype=float)
+    temps = np.array([float(np.mean(grouped_t[ts])) for ts in ordered_ts], dtype=float)
+    dt_h = _step_hours(forecast)
+
+    steps_30m = max(2, min(len(amps), int(round(0.5 / dt_h))))
+    steps_45m = max(3, min(len(amps), int(round(0.75 / dt_h))))
+    steps_2h = max(4, min(len(temps), int(round(2.0 / dt_h))))
+    steps_5h = max(6, min(len(amps), int(round(5.0 / dt_h))))
+
+    recent_30m_med_a = float(np.median(amps[-steps_30m:]))
+    recent_45m_med_a = float(np.median(amps[-steps_45m:]))
+    recent_temp = float(np.median(temps[-steps_30m:]))
+    upper_limit = cave.target_temp_c + cave.temp_tolerance_c
+
+    # Local 2 hour temperature slope for dead compressor mode
+    t_tail = temps[-steps_2h:]
+    x_h = np.arange(len(t_tail), dtype=float) * dt_h
+    temp_slope_2h = float(np.polyfit(x_h, t_tail, 1)[0]) if len(t_tail) >= 3 and np.ptp(x_h) > 0 else 0.0
+
+    # Baseline commissioning statistics from earliest 40% of history
+    cal_n = max(12, int(len(amps) * 0.40))
+    cal_n = min(cal_n, max(12, len(amps) - steps_5h))
+    base_amps = amps[:cal_n]
+    base_temps = temps[:cal_n]
+    base_mean_a = float(np.mean(base_amps))
+    base_p95_a = float(np.percentile(base_amps, 95))
+    base_med_t = float(np.median(base_temps))
+
+    # Mode A: Tripped breaker or dead compressor
+    if recent_30m_med_a < 0.5 and recent_temp > cave.target_temp_c + 0.6 and temp_slope_2h > 0.15:
+        gap = max(0.0, upper_limit - recent_temp)
+        lead_h = round(max(dt_h, min(48.0, gap / temp_slope_2h)), 1) if gap > 0 else round(dt_h, 1)
+        return [
+            AlertEvent(
+                id=_alert_id(
+                    cave.cave_id,
+                    "compressor_current_anomaly",
+                    forecast.generated_at,
+                    sensor_id="ct_dead",
+                    simulated=simulated,
+                ),
+                cave_id=cave.cave_id,
+                created_at=forecast.generated_at,
+                category="compressor_current_anomaly",
+                severity="critical",
+                title="Compressor power loss detected",
+                detail=(
+                    f"Compressor current dropped to {recent_30m_med_a:.2f} A while room temperature "
+                    f"rose to {recent_temp:.2f} C (slope {temp_slope_2h:+.2f} C per hour). "
+                    f"Estimated lead time to {upper_limit:.1f} C limit is {lead_h:.1f} hours."
+                ),
+                sensor_id="compressor_ct",
+                lead_time_hours=lead_h,
+                metric_value=round(recent_30m_med_a, 2),
+                corrective_action=(
+                    "Check breaker panel, contactor relay, thermal overload switch, "
+                    "and emergency power transfer immediately."
+                ),
+                simulated=simulated,
+                last_seen_at=forecast.generated_at,
+            )
+        ]
+
+    # Mode B: Overcurrent or locked rotor condition
+    rated = cave.rated_compressor_amps
+    overcurrent_limit = (rated * 1.25) if rated is not None else max(2.0, base_p95_a * 2.2)
+    if recent_45m_med_a > overcurrent_limit:
+        limit_note = (
+            f"rated limit {rated:.1f} A (125% threshold {overcurrent_limit:.1f} A)"
+            if rated is not None
+            else f"baseline threshold {overcurrent_limit:.1f} A"
+        )
+        return [
+            AlertEvent(
+                id=_alert_id(
+                    cave.cave_id,
+                    "compressor_current_anomaly",
+                    forecast.generated_at,
+                    sensor_id="ct_overcurrent",
+                    simulated=simulated,
+                ),
+                cave_id=cave.cave_id,
+                created_at=forecast.generated_at,
+                category="compressor_current_anomaly",
+                severity="critical",
+                title="Compressor overcurrent detected",
+                detail=(
+                    f"Sustained compressor current reached {recent_45m_med_a:.2f} A, "
+                    f"exceeding {limit_note}. Risk of locked rotor, seized bearing, or "
+                    f"severe high head pressure."
+                ),
+                sensor_id="compressor_ct",
+                lead_time_hours=round(dt_h, 1),
+                metric_value=round(recent_45m_med_a, 2),
+                corrective_action=(
+                    "Disconnect power if motor humming or hot, clear condenser airflow, "
+                    "and dispatch refrigeration technician."
+                ),
+                simulated=simulated,
+                last_seen_at=forecast.generated_at,
+            )
+        ]
+
+    # Mode C: Sustained 4 hour upstream amperage creep prior to box temperature breach
+    steps_4h_a = max(6, min(len(amps), int(round(4.0 / dt_h))))
+    tail_mean_a = float(np.mean(amps[-steps_4h_a:]))
+    cusum_a = _positive_cusum(amps[-steps_4h_a:] - base_mean_a, allowance=0.8)
+
+    abs_rise_a = tail_mean_a - base_mean_a
+    rel_rise_pct = ((tail_mean_a / max(base_mean_a, 0.5)) - 1.0) * 100.0
+
+    temp_not_falling = recent_temp >= (base_med_t - 0.2)
+    if rel_rise_pct >= 35.0 and abs_rise_a >= 2.0 and cusum_a >= 4.0 and temp_not_falling:
+        severity = "critical" if (rel_rise_pct >= 60.0 or recent_temp >= upper_limit) else "warning"
+        p50 = np.asarray(forecast.temp_forecast.p50, dtype=float)
+        p90 = np.asarray(forecast.temp_forecast.p90, dtype=float)
+        lead_h: float | None = None
+        if recent_temp < upper_limit:
+            cross_50 = np.where(p50 > upper_limit)[0]
+            cross_90 = np.where(p90 > upper_limit)[0]
+            if len(cross_50) > 0:
+                lead_h = round(float((int(cross_50[0]) + 1) * dt_h), 1)
+            elif len(cross_90) > 0:
+                lead_h = round(float((int(cross_90[0]) + 1) * dt_h), 1)
+            else:
+                lead_h = round(float(forecast.horizon_hours), 1)
+        lead_note = (
+            f" Early warning ahead of {upper_limit:.1f} C room limit (projected horizon {lead_h:.1f} hours)."
+            if lead_h is not None
+            else ""
+        )
+        return [
+            AlertEvent(
+                id=_alert_id(
+                    cave.cave_id,
+                    "compressor_current_anomaly",
+                    forecast.generated_at,
+                    sensor_id="ct_creep",
+                    simulated=simulated,
+                ),
+                cave_id=cave.cave_id,
+                created_at=forecast.generated_at,
+                category="compressor_current_anomaly",
+                severity=severity,
+                title="Compressor current creep detected",
+                detail=(
+                    f"Trailing 4 hour average compressor draw rose to {tail_mean_a:.2f} A "
+                    f"(+{abs_rise_a:.2f} A, +{rel_rise_pct:.1f}% above baseline {base_mean_a:.2f} A, "
+                    f"CUSUM {cusum_a:.1f} A) while room air reads {recent_temp:.2f} C.{lead_note}"
+                ),
+                sensor_id="compressor_ct",
+                lead_time_hours=lead_h,
+                metric_value=round(rel_rise_pct, 1),
+                corrective_action=(
+                    "Inspect condenser fins for fouling, verify evaporator fan operation, "
+                    "and check refrigerant charge before room temperature breaches."
+                ),
+                simulated=simulated,
+                last_seen_at=forecast.generated_at,
+            )
+        ]
+
+    return []
+
+
 def run_all_detectors(
     cave: CaveConfig,
     forecast: ForecastResult,
@@ -726,6 +932,7 @@ def run_all_detectors(
 ) -> list[AlertEvent]:
     """Run every Timestral powered detector and tolerance check for a site."""
     alerts: list[AlertEvent] = []
+    alerts.extend(detect_compressor_current_anomaly(cave, forecast, telemetry=telemetry, simulated=simulated))
     alerts.extend(detect_compressor_drift(cave, forecast, telemetry=telemetry, simulated=simulated))
     alerts.extend(
         detect_cooling_humidifier_conflict(cave, forecast, telemetry=telemetry, simulated=simulated)

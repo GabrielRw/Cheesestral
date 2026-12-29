@@ -19,6 +19,7 @@ WEATHER_CACHE_DIR: Path = RAW_DATA_DIR / "weather_cache"
 SAMPLE_DATA_DIR: Path = DATA_DIR / "sample"
 SAMPLE_RIND_PHOTOS_DIR: Path = SAMPLE_DATA_DIR / "rind_photos"
 UPLOADS_DIR: Path = DATA_DIR / "uploads"
+INBOX_DIR: Path = UPLOADS_DIR / "inbox"
 EXPORTS_DIR: Path = DATA_DIR / "exports"
 MODELS_DIR: Path = DATA_DIR / "models"
 DOWNLOADS_MANIFEST_PATH: Path = DATA_DIR / "downloads_manifest.json"
@@ -89,6 +90,8 @@ DEFAULT_CAVES: list[CaveConfig] = [
         dataset_source="cheese_factory_wip_2021",
         has_matched_weather=True,
         has_humidity=False,
+        rated_compressor_amps=16.0,
+        stale_sensor_minutes=15,
         sensor_ids=["cf_wip"],
     ),
 ]
@@ -129,6 +132,90 @@ class Settings(BaseSettings):
         default=SAMPLE_RIND_PHOTOS_DIR,
         validation_alias="CHEESESTRAL_RIND_PHOTOS_DIR",
     )
+    stale_sensor_minutes: int = Field(
+        default=15,
+        validation_alias="CHEESESTRAL_STALE_SENSOR_MINUTES",
+    )
+    gateway_offline_minutes: int = Field(
+        default=30,
+        validation_alias="CHEESESTRAL_GATEWAY_OFFLINE_MINUTES",
+    )
+    collector_interval_seconds: int = Field(
+        default=60,
+        validation_alias="CHEESESTRAL_COLLECTOR_INTERVAL_SECONDS",
+    )
+    watch_dir: Path = Field(
+        default=INBOX_DIR,
+        validation_alias="CHEESESTRAL_WATCH_DIR",
+    )
+    modbus_host: str | None = Field(
+        default=None,
+        validation_alias="CHEESESTRAL_MODBUS_HOST",
+    )
+    modbus_port: int = Field(
+        default=502,
+        validation_alias="CHEESESTRAL_MODBUS_PORT",
+    )
+    modbus_unit_id: int = Field(
+        default=1,
+        validation_alias="CHEESESTRAL_MODBUS_UNIT_ID",
+    )
+    notify_cooldown_minutes: int = Field(
+        default=30,
+        validation_alias="CHEESESTRAL_NOTIFY_COOLDOWN_MINUTES",
+    )
+    notify_escalation_minutes: int = Field(
+        default=30,
+        validation_alias="CHEESESTRAL_NOTIFY_ESCALATION_MINUTES",
+    )
+    notify_quiet_start_hour: int = Field(
+        default=22,
+        validation_alias="CHEESESTRAL_NOTIFY_QUIET_START_HOUR",
+    )
+    notify_quiet_end_hour: int = Field(
+        default=6,
+        validation_alias="CHEESESTRAL_NOTIFY_QUIET_END_HOUR",
+    )
+    notify_relay_mode: str = Field(
+        default="dry_run",
+        validation_alias="CHEESESTRAL_RELAY_MODE",
+    )
+    notify_relay_gpio_pin: int = Field(
+        default=17,
+        validation_alias="CHEESESTRAL_RELAY_GPIO_PIN",
+    )
+    notify_gsm_device: str | None = Field(
+        default=None,
+        validation_alias="CHEESESTRAL_GSM_DEVICE",
+    )
+    notify_gsm_recipients: str = Field(
+        default="",
+        validation_alias="CHEESESTRAL_GSM_RECIPIENTS",
+    )
+    notify_smtp_host: str | None = Field(
+        default=None,
+        validation_alias="CHEESESTRAL_SMTP_HOST",
+    )
+    notify_smtp_port: int = Field(
+        default=587,
+        validation_alias="CHEESESTRAL_SMTP_PORT",
+    )
+    notify_smtp_user: str | None = Field(
+        default=None,
+        validation_alias="CHEESESTRAL_SMTP_USER",
+    )
+    notify_smtp_password: str | None = Field(
+        default=None,
+        validation_alias="CHEESESTRAL_SMTP_PASSWORD",
+    )
+    notify_smtp_to: str = Field(
+        default="",
+        validation_alias="CHEESESTRAL_SMTP_TO",
+    )
+    notify_webhook_url: str | None = Field(
+        default=None,
+        validation_alias="CHEESESTRAL_WEBHOOK_URL",
+    )
 
 
 def get_settings() -> Settings:
@@ -148,6 +235,7 @@ def ensure_directories() -> None:
         SAMPLE_DATA_DIR,
         SAMPLE_RIND_PHOTOS_DIR,
         UPLOADS_DIR,
+        INBOX_DIR,
         EXPORTS_DIR,
         MODELS_DIR,
     ):

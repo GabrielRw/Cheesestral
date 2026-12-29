@@ -6,6 +6,7 @@ import io
 import mimetypes
 import uuid
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
@@ -26,10 +27,13 @@ from cheesestral.api.state import (
 )
 from cheesestral.compliance import haccp
 from cheesestral.compliance.pdf_export import export_haccp_pdf
-from cheesestral.config import REPO_ROOT
+from cheesestral.config import REPO_ROOT, get_settings
+from cheesestral.edge.collector import ingest_push_readings
+from cheesestral.edge.watchdog import evaluate_site_heartbeats
 from cheesestral.forecasting.backtest import run_rolling_backtest
 from cheesestral.forecasting.detectors import run_all_detectors
 from cheesestral.ingestion.sensors import SensorExportFormat, parse_sensor_export
+from cheesestral.schemas import SensorPushReading
 from cheesestral.vision.pixtral_addon import get_sample_rind_paths, inspect_rind
 
 HUMIDITY_ONLY_SCENARIOS: set[str] = {
@@ -119,6 +123,28 @@ class AcknowledgeAlertRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     corrective_action: str = Field(min_length=1, max_length=2000)
+
+
+class WatchdogCheckRequest(BaseModel):
+    """Request body for running stale probe and gateway heartbeat checks."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    cave_id: str | None = None
+    stale_minutes: int | None = Field(default=None, ge=1, le=10080)
+    dispatch: bool = False
+    use_latest_anchor: bool = False
+    reference_time: str | None = None
+
+
+class NotifyTestRequest(BaseModel):
+    """Request body for sending a dry run or live outbound test notification."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    cave_id: str
+    channels: list[str] | None = None
+    dry_run: bool = True
 
 
 async def _read_upload_limited(upload: UploadFile, max_bytes: int = MAX_UPLOAD_BYTES) -> bytes:
@@ -674,6 +700,180 @@ def create_app(state: AppState | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Rind image not found.") from exc
         media_type, _ = mimetypes.guess_type(str(resolved))
         return FileResponse(resolved, media_type=media_type or "image/png")
+
+    @application.post("/api/caves/{cave_id}/telemetry/push")
+    async def push_live_telemetry(cave_id: str, request: Request) -> dict[str, Any]:
+        try:
+            cave = app_state.get_cave_or_raise(cave_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+        try:
+            body = await request.json()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="Request body must be valid JSON.") from exc
+
+        raw_readings: list[Any]
+        if isinstance(body, dict) and "readings" in body and isinstance(body["readings"], list):
+            raw_readings = body["readings"]
+        elif isinstance(body, dict):
+            raw_readings = [body]
+        else:
+            raise HTTPException(
+                status_code=400,
+                detail="Payload must be a sensor reading object or contain a readings list.",
+            )
+
+        if not raw_readings:
+            raise HTTPException(status_code=400, detail="At least one sensor reading is required.")
+
+        try:
+            parsed = [SensorPushReading.model_validate(item) for item in raw_readings]
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid sensor reading payload: {exc}") from exc
+
+        target_db = app_state.ensure_initialized()
+        result = ingest_push_readings(cave.cave_id, parsed, db_path=target_db)
+        app_state.invalidate_cave_cache(cave.cave_id)
+        return result
+
+    @application.get("/api/edge/status")
+    def get_edge_status() -> dict[str, Any]:
+        target_db = app_state.ensure_initialized()
+        settings = get_settings()
+        dispatcher = app_state.get_dispatcher()
+        channel_info = dispatcher.get_channel_status()
+        collector = app_state.get_collector()
+        collector_status = collector.get_status()
+
+        caves = haccp.list_caves(db_path=target_db)
+        heartbeats: list[dict[str, Any]] = []
+        for cave in caves:
+            stats = haccp.get_telemetry_summary_stats(cave.cave_id, db_path=target_db)
+            ref_ts = stats["latest_ts"] or datetime.now(timezone.utc)
+            site_hbs, _ = evaluate_site_heartbeats(
+                cave,
+                reference_time=ref_ts,
+                stale_minutes=cave.stale_sensor_minutes,
+                gateway_offline_minutes=settings.gateway_offline_minutes,
+                db_path=target_db,
+            )
+            heartbeats.extend(hb.model_dump(mode="json") for hb in site_hbs)
+
+        deliveries = haccp.list_notification_deliveries(limit=50, db_path=target_db)
+        return {
+            "collector": {
+                "running": bool(collector_status.get("running", False)),
+                "watch_dir": str(settings.watch_dir),
+                "modbus_host": settings.modbus_host,
+                "modbus_port": settings.modbus_port,
+                "collector_interval_seconds": settings.collector_interval_seconds,
+                "stale_sensor_minutes": settings.stale_sensor_minutes,
+                "gateway_offline_minutes": settings.gateway_offline_minutes,
+                "cycle_count": int(collector_status.get("cycle_count", 0)),
+                "last_cycle_at": collector_status.get("last_cycle_at"),
+            },
+            "channels": channel_info.get("channels", {}),
+            "policy": {
+                "cooldown_minutes": channel_info.get("cooldown_minutes", settings.notify_cooldown_minutes),
+                "escalation_minutes": channel_info.get("escalation_minutes", settings.notify_escalation_minutes),
+                "quiet_start_hour": channel_info.get("quiet_start_hour", settings.notify_quiet_start_hour),
+                "quiet_end_hour": channel_info.get("quiet_end_hour", settings.notify_quiet_end_hour),
+                "simulated_alerts_blocked": True,
+            },
+            "heartbeats": heartbeats,
+            "recent_delivery_count": len(deliveries),
+        }
+
+    @application.post("/api/edge/watchdog/check")
+    def run_watchdog_check(payload: WatchdogCheckRequest) -> dict[str, Any]:
+        target_db = app_state.ensure_initialized()
+        settings = get_settings()
+
+        if payload.cave_id:
+            try:
+                target_caves = [app_state.get_cave_or_raise(payload.cave_id)]
+            except KeyError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+        else:
+            target_caves = haccp.list_caves(db_path=target_db)
+
+        explicit_ref: datetime | None = None
+        if payload.reference_time:
+            try:
+                normalized = payload.reference_time.replace("Z", "+00:00")
+                explicit_ref = datetime.fromisoformat(normalized)
+                if explicit_ref.tzinfo is None:
+                    explicit_ref = explicit_ref.replace(tzinfo=timezone.utc)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail="Invalid reference_time timestamp.") from exc
+
+        all_hbs: list[dict[str, Any]] = []
+        all_alerts: list[Any] = []
+        for cave in target_caves:
+            if explicit_ref is not None:
+                ref_ts = explicit_ref
+            elif payload.use_latest_anchor:
+                stats = haccp.get_telemetry_summary_stats(cave.cave_id, db_path=target_db)
+                ref_ts = stats["latest_ts"] or datetime.now(timezone.utc)
+            else:
+                ref_ts = datetime.now(timezone.utc)
+
+            hbs, alerts = evaluate_site_heartbeats(
+                cave,
+                reference_time=ref_ts,
+                stale_minutes=payload.stale_minutes,
+                gateway_offline_minutes=settings.gateway_offline_minutes,
+                db_path=target_db,
+            )
+            all_hbs.extend(hb.model_dump(mode="json") for hb in hbs)
+            if alerts:
+                real_alerts = [a for a in alerts if not getattr(a, "simulated", False)]
+                if real_alerts:
+                    haccp.save_alerts(real_alerts, db_path=target_db)
+                    all_alerts.extend(real_alerts)
+
+        deliveries: list[dict[str, Any]] = []
+        if payload.dispatch and all_alerts:
+            dispatcher = app_state.get_dispatcher()
+            sent = dispatcher.dispatch(all_alerts, db_path=target_db)
+            deliveries = [rec.model_dump(mode="json") for rec in sent]
+
+        return {
+            "heartbeats": all_hbs,
+            "alerts": [alert.model_dump(mode="json") for alert in all_alerts],
+            "deliveries": deliveries,
+        }
+
+    @application.post("/api/edge/notify/test")
+    def send_edge_test_notification(payload: NotifyTestRequest) -> dict[str, Any]:
+        try:
+            cave = app_state.get_cave_or_raise(payload.cave_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+        target_db = app_state.ensure_initialized()
+        dispatcher = app_state.get_dispatcher()
+        records = dispatcher.send_test_notification(
+            cave_id=cave.cave_id,
+            channels=payload.channels,
+            dry_run=payload.dry_run,
+            db_path=target_db,
+        )
+        return {"deliveries": [rec.model_dump(mode="json") for rec in records]}
+
+    @application.get("/api/edge/deliveries")
+    def list_edge_deliveries(
+        cave_id: str | None = Query(default=None),
+        limit: int = Query(default=25, ge=1, le=200),
+    ) -> list[dict[str, Any]]:
+        target_db = app_state.ensure_initialized()
+        records = haccp.list_notification_deliveries(
+            cave_id=cave_id,
+            limit=limit,
+            db_path=target_db,
+        )
+        return [rec.model_dump(mode="json") for rec in records]
 
     return application
 

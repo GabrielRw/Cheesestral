@@ -28,14 +28,26 @@
     btShowMisses: true,
     rindAudits: [],
     selectedAuditId: null,
+    edgeStatus: null,
+    edgeDeliveries: [],
   };
 
   const CATEGORY_LABELS = {
     compressor_drift: "Compressor Drift",
+    compressor_current_anomaly: "Compressor Current Anomaly",
     cooling_humidifier_conflict: "Cooling versus Humidifier Conflict",
     condensation_risk: "Condensation Risk",
     hygrometer_drift: "Hygrometer Sensor Drift",
     threshold_excursion: "Threshold Excursion",
+    sensor_offline: "Sensor Offline",
+    gateway_offline: "Gateway Offline",
+  };
+
+  const CHANNEL_LABELS = {
+    local_relay: "Local Buzzer Relay",
+    gsm_sms: "USB GSM SMS Modem",
+    smtp: "SMTP Email",
+    webhook: "Webhook / ntfy",
   };
 
   const CAMERA_MODE_LABELS = {
@@ -443,11 +455,17 @@
         const cardCls =
           status === "crit" ? "sensor-card drift-crit" : status === "warn" ? "sensor-card drift-warn" : "sensor-card";
 
+        const hasAmps = typeof s.compressor_amps === "number" && Number.isFinite(s.compressor_amps);
+        const hasDuty = typeof s.compressor_on === "number" && Number.isFinite(s.compressor_on);
+        const ctSummary = hasAmps
+          ? "Compressor: " + s.compressor_amps.toFixed(1) + " A" + (hasDuty ? " | Duty " + Math.round(s.compressor_on * 100) + "%" : "")
+          : hasDuty
+          ? "Compressor duty: " + Math.round(s.compressor_on * 100) + "%"
+          : null;
+
         const noteText = !humCap
-          ? (typeof s.compressor_on === "number"
-              ? "Compressor duty: " + Math.round(s.compressor_on * 100) + "% | "
-              : "Temp only probe | ") + formatTime(s.timestamp)
-          : "Median delta: " + delta.toFixed(1) + "% RH | " + formatTime(s.timestamp);
+          ? (ctSummary ? ctSummary + " | " : "Temp only probe | ") + formatTime(s.timestamp)
+          : (ctSummary ? ctSummary + " | " : "Median delta: " + delta.toFixed(1) + "% RH | ") + formatTime(s.timestamp);
 
         return (
           "<article class='" + cardCls + "'>" +
@@ -1057,6 +1075,257 @@
     updateStatusBadge();
   }
 
+  function formatChannelChipBadge(info) {
+    if (!info || typeof info !== "object") {
+      return { text: "Unconfigured", cls: "badge-info" };
+    }
+    const mode = String(info.mode || "").toLowerCase();
+    if (mode === "dry_run") return { text: "Dry Run", cls: "badge-warn" };
+    if (mode === "disabled") return { text: "Disabled", cls: "badge-info" };
+    if (info.configured || info.enabled || info.ready) return { text: "Ready", cls: "badge-ok" };
+    return { text: "Standby", cls: "badge-info" };
+  }
+
+  function renderEdgeOps() {
+    const status = state.edgeStatus;
+    const tag = byId("edge-overall-tag");
+    const ingBox = byId("edge-ingestion-chips");
+    const hbBox = byId("edge-heartbeats");
+    const chBox = byId("edge-channel-chips");
+    const polBox = byId("edge-policy-strip");
+    const delBody = byId("edge-deliveries-body");
+
+    if (!status) {
+      tag.textContent = "Edge API pending";
+      tag.className = "panel-meta-tag";
+      return;
+    }
+
+    const col = status.collector || status;
+    const modbusReady = Boolean(col.modbus_host);
+    const watchActive = Boolean(col.watch_dir);
+    const staleMin = col.stale_sensor_minutes ?? status.stale_sensor_minutes ?? 15;
+    const gwMin = col.gateway_offline_minutes ?? status.gateway_offline_minutes ?? 30;
+    tag.textContent = "Watchdog " + staleMin + " min | " + (status.recent_delivery_count ?? state.edgeDeliveries.length) + " deliveries";
+    tag.className = "panel-meta-tag tag-ok";
+
+    ingBox.innerHTML =
+      "<div class='edge-chip'><span class='edge-chip-label'>Modbus TCP</span><span class='badge " + (modbusReady ? "badge-ok" : "badge-info") + "'>" + (modbusReady ? "Configured" : "Standby") + "</span></div>" +
+      "<div class='edge-chip'><span class='edge-chip-label'>Watched Folder</span><span class='badge " + (watchActive ? "badge-ok" : "badge-info") + "'>" + (watchActive ? "Ready" : "Off") + "</span></div>" +
+      "<div class='edge-chip'><span class='edge-chip-label'>HTTP Push API</span><span class='badge badge-ok'>Active</span></div>" +
+      "<div class='edge-chip'><span class='edge-chip-label'>Stale Sensor Watchdog</span><span class='badge badge-ok'>" + staleMin + " / " + gwMin + " min</span></div>";
+
+    const rawHb = Array.isArray(status.heartbeats) ? status.heartbeats : [];
+    const siteHb = rawHb.filter((h) => !h.cave_id || h.cave_id === state.currentCaveId);
+    if (siteHb.length === 0) {
+      hbBox.innerHTML = "<div class='empty-state'>Click Run Watchdog Check to evaluate probe heartbeats.</div>";
+    } else {
+      hbBox.innerHTML = siteHb
+        .map((h) => {
+          const st = String(h.status || "online").toLowerCase();
+          const bCls = st === "online" ? "badge-ok" : st === "stale" ? "badge-warn" : "badge-crit";
+          const bLabel = st === "online" ? "Online" : st === "stale" ? "Stale" : "Offline";
+          const age = typeof h.age_minutes === "number" && Number.isFinite(h.age_minutes)
+            ? h.age_minutes.toFixed(1) + " min ago"
+            : "Age pending";
+          return (
+            "<div class='heartbeat-card'>" +
+            "<div class='heartbeat-card-top'><span class='sensor-id'>" + escapeHtml(h.sensor_id) + "</span><span class='badge " + bCls + "'>" + bLabel + "</span></div>" +
+            "<div class='heartbeat-meta'>" + age + "</div>" +
+            "</div>"
+          );
+        })
+        .join("");
+    }
+
+    const channels = status.channels || {};
+    chBox.innerHTML = ["local_relay", "gsm_sms", "smtp", "webhook"]
+      .map((key) => {
+        const b = formatChannelChipBadge(channels[key]);
+        return (
+          "<div class='edge-chip'><span class='edge-chip-label'>" +
+          escapeHtml(CHANNEL_LABELS[key] || cleanDisplayText(key)) +
+          "</span><span class='badge " + b.cls + "'>" + b.text + "</span></div>"
+        );
+      })
+      .join("");
+
+    const pol = status.policy || {};
+    const cd = pol.cooldown_minutes ?? 30;
+    const esc = pol.escalation_minutes ?? 30;
+    const qh = typeof pol.quiet_hours === "string"
+      ? cleanDisplayText(pol.quiet_hours)
+      : (pol.quiet_start_hour ?? 22) + ":00 to " + (pol.quiet_end_hour ?? 6) + ":00";
+    polBox.innerHTML =
+      "<span class='policy-item'>Cooldown: <strong>" + escapeHtml(cd) + " min</strong></span>" +
+      "<span class='policy-item'>Escalation: <strong>" + escapeHtml(esc) + " min</strong></span>" +
+      "<span class='policy-item'>Quiet Hours: <strong>" + escapeHtml(qh) + "</strong></span>" +
+      "<span class='policy-item policy-safe'><strong>Simulated Alerts Blocked</strong></span>";
+
+    const deliveries = state.edgeDeliveries || [];
+    if (deliveries.length === 0) {
+      delBody.innerHTML = "<tr><td colspan='5' class='mono'>No notification deliveries logged yet.</td></tr>";
+    } else {
+      delBody.innerHTML = deliveries
+        .map((d) => {
+          const st = String(d.status || "dry_run");
+          const sCls = st === "sent" ? "badge-ok" : st === "dry_run" ? "badge-warn" : st === "failed" || st === "blocked_simulated" ? "badge-crit" : "badge-info";
+          const stLabel = cleanDisplayText(st);
+          const chLabel = CHANNEL_LABELS[d.channel] || cleanDisplayText(d.channel);
+          return (
+            "<tr>" +
+            "<td class='mono'>" + formatTime(d.created_at) + "</td>" +
+            "<td>" + escapeHtml(chLabel) + "</td>" +
+            "<td class='mono'>" + escapeHtml(cleanDisplayText(d.recipient || "local")) + "</td>" +
+            "<td><span class='badge " + sCls + "'>" + escapeHtml(stLabel) + "</span></td>" +
+            "<td>" + escapeHtml(cleanDisplayText(d.detail || "")) + "</td>" +
+            "</tr>"
+          );
+        })
+        .join("");
+    }
+  }
+
+  async function loadEdgeData() {
+    if (!state.currentCaveId) return;
+    const cid = encodeURIComponent(state.currentCaveId);
+    try {
+      const [statusRes, delRes] = await Promise.all([
+        fetch("/api/edge/status"),
+        fetch("/api/edge/deliveries?cave_id=" + cid + "&limit=25"),
+      ]);
+      if (statusRes.ok) {
+        state.edgeStatus = await statusRes.json();
+      }
+      if (delRes.ok) {
+        const list = await delRes.json();
+        state.edgeDeliveries = Array.isArray(list) ? list : [];
+      }
+    } catch (_) {
+      // Keep UI functional even if edge routes are unavailable
+    }
+    renderEdgeOps();
+  }
+
+  async function runWatchdogCheck() {
+    if (!state.currentCaveId) return;
+    const btn = byId("run-watchdog-btn");
+    btn.disabled = true;
+    btn.textContent = "Checking Probes";
+    try {
+      const res = await apiFetch("/api/edge/watchdog/check", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          cave_id: state.currentCaveId,
+          dispatch: false,
+          use_latest_anchor: true,
+        }),
+      });
+      const payload = await res.json();
+      if (!state.edgeStatus) state.edgeStatus = {};
+      if (Array.isArray(payload.heartbeats)) {
+        const others = (Array.isArray(state.edgeStatus.heartbeats) ? state.edgeStatus.heartbeats : []).filter(
+          (h) => h.cave_id && h.cave_id !== state.currentCaveId
+        );
+        state.edgeStatus.heartbeats = others.concat(payload.heartbeats);
+      }
+      if (Array.isArray(payload.alerts) && payload.alerts.length > 0) {
+        const cid = encodeURIComponent(state.currentCaveId);
+        const alertRes = await fetch("/api/caves/" + cid + "/alerts");
+        if (alertRes.ok) {
+          const freshAlerts = await alertRes.json();
+          if (Array.isArray(freshAlerts)) state.alerts = freshAlerts;
+          renderAlerts();
+          renderKpis();
+        }
+      }
+      renderEdgeOps();
+      showBanner("Watchdog check complete across " + (payload.heartbeats ? payload.heartbeats.length : 0) + " probes.", "ok");
+    } catch (err) {
+      showBanner("Watchdog check failed: " + err.message, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Run Watchdog Check";
+    }
+  }
+
+  async function pushLiveReading(evt) {
+    evt.preventDefault();
+    if (!state.currentCaveId) return;
+    const btn = byId("push-reading-btn");
+    const statusEl = byId("push-reading-status");
+    const sensorId = byId("push-sensor-id").value.trim();
+    const tempVal = parseFloat(byId("push-temp-c").value);
+    const ampsRaw = byId("push-amps").value.trim();
+    if (!sensorId || !Number.isFinite(tempVal)) {
+      statusEl.className = "inline-status error";
+      statusEl.textContent = "Enter a valid sensor ID and temperature.";
+      return;
+    }
+
+    const body = {
+      sensor_id: sensorId,
+      temperature_c: tempVal,
+    };
+    if (ampsRaw !== "") {
+      const ampsVal = parseFloat(ampsRaw);
+      if (Number.isFinite(ampsVal)) body.compressor_amps = ampsVal;
+    }
+
+    btn.disabled = true;
+    statusEl.className = "inline-status";
+    statusEl.textContent = "Pushing live reading.";
+    try {
+      const cid = encodeURIComponent(state.currentCaveId);
+      const res = await apiFetch("/api/caves/" + cid + "/telemetry/push", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const result = await res.json();
+      statusEl.className = "inline-status ok";
+      statusEl.textContent =
+        "Pushed " + result.ingested_rows + " reading (" + sensorId + "). Resolved offline alerts: " + (result.resolved_offline_alerts || 0) + ".";
+      await loadCaveData();
+      await loadEdgeData();
+    } catch (err) {
+      statusEl.className = "inline-status error";
+      statusEl.textContent = "Push failed: " + err.message;
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function sendTestNotification() {
+    if (!state.currentCaveId) return;
+    const btn = byId("test-notify-btn");
+    const statusEl = byId("edge-notify-status");
+    btn.disabled = true;
+    statusEl.className = "inline-status";
+    statusEl.textContent = "Dispatching dry run test alert.";
+    try {
+      const res = await apiFetch("/api/edge/notify/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          cave_id: state.currentCaveId,
+          dry_run: true,
+        }),
+      });
+      const payload = await res.json();
+      const count = Array.isArray(payload.deliveries) ? payload.deliveries.length : 0;
+      statusEl.className = "inline-status ok";
+      statusEl.textContent = "Dry run recorded across " + count + " outbound channels.";
+      await loadEdgeData();
+    } catch (err) {
+      statusEl.className = "inline-status error";
+      statusEl.textContent = "Test alert failed: " + err.message;
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
   async function loadCaveData() {
     if (!state.currentCaveId) return;
     const cid = encodeURIComponent(state.currentCaveId);
@@ -1072,6 +1341,10 @@
     state.sensors = parsed.sensors;
     state.weatherSeries = hasMatchedWeather(getCurrentCave()) ? parsed.weather : [];
 
+    if (state.sensors.length > 0) {
+      byId("push-sensor-id").value = state.sensors[0].sensor_id;
+    }
+
     const alertsPayload = await alertsRes.json();
     state.alerts = Array.isArray(alertsPayload) ? alertsPayload : [];
 
@@ -1085,6 +1358,7 @@
     renderAlerts();
     renderRindAudits();
     renderForecastChart();
+    loadEdgeData();
   }
 
   async function autoLoadBacktest() {
@@ -1367,6 +1641,9 @@
     byId("run-sample-rind-btn").addEventListener("click", () => runSampleRindInspection("procedural"));
     byId("run-cridb-rind-btn").addEventListener("click", () => runSampleRindInspection("cridb"));
     byId("rind-upload-form").addEventListener("submit", runCustomRindUpload);
+    byId("run-watchdog-btn").addEventListener("click", runWatchdogCheck);
+    byId("push-reading-form").addEventListener("submit", pushLiveReading);
+    byId("test-notify-btn").addEventListener("click", sendTestNotification);
 
     byId("clear-sim-btn").addEventListener("click", async function () {
       state.scenario = "none";

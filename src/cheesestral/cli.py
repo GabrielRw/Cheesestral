@@ -24,7 +24,11 @@ from cheesestral.config import (
     ZENODO_HVAC_API_URL,
     ZENODO_HVAC_DIR,
     ensure_directories,
+    get_settings,
 )
+from cheesestral.edge.collector import EdgeCollectorDaemon, WatchedFolderCollector
+from cheesestral.edge.notifier import AlertDispatcher
+from cheesestral.edge.watchdog import evaluate_site_heartbeats
 from cheesestral.forecasting.backtest import run_rolling_backtest
 from cheesestral.forecasting.detectors import run_all_detectors
 from cheesestral.ingestion.datasets import (
@@ -413,15 +417,116 @@ def _cmd_inspect_rind(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_collect(args: argparse.Namespace) -> int:
+    state = AppState()
+    db_path = state.ensure_initialized(seed_if_empty=True)
+    settings = get_settings()
+    watch_dir = Path(args.watch_dir) if args.watch_dir else settings.watch_dir
+    modbus_targets: list[dict[str, Any]] = []
+    if args.modbus_host:
+        modbus_targets.append(
+            {
+                "host": args.modbus_host,
+                "port": args.modbus_port,
+                "cave_id": DEFAULT_CLI_CAVE,
+            }
+        )
+    dispatcher = AlertDispatcher(settings=settings) if args.notify else None
+    caves = haccp.list_caves(db_path=db_path)
+    daemon = EdgeCollectorDaemon(
+        caves=caves,
+        watch_collector=WatchedFolderCollector(watch_dir),
+        modbus_targets=modbus_targets,
+        dispatcher=dispatcher,
+        interval_seconds=args.interval,
+        db_path=db_path,
+    )
+    if args.once:
+        summary = daemon.run_cycle()
+        print(json.dumps(summary, indent=2, default=str))
+        return 0
+    daemon.start()
+    print(f"Edge collector running every {args.interval} seconds watching {watch_dir}")
+    try:
+        import time
+
+        while True:
+            time.sleep(1.0)
+    except KeyboardInterrupt:
+        daemon.stop()
+        print("Edge collector stopped.")
+    return 0
+
+
+def _cmd_watchdog(args: argparse.Namespace) -> int:
+    from datetime import datetime, timezone
+
+    state = AppState()
+    db_path = state.ensure_initialized(seed_if_empty=True)
+    settings = get_settings()
+    caves = [state.get_cave_or_raise(args.cave)] if args.cave else haccp.list_caves(db_path=db_path)
+    all_alerts: list[Any] = []
+    for cave in caves:
+        if args.use_latest_anchor:
+            stats = haccp.get_telemetry_summary_stats(cave.cave_id, db_path=db_path)
+            ref_ts = stats["latest_ts"] or datetime.now(timezone.utc)
+        else:
+            ref_ts = datetime.now(timezone.utc)
+        hbs, alerts = evaluate_site_heartbeats(
+            cave,
+            reference_time=ref_ts,
+            stale_minutes=args.stale_minutes,
+            gateway_offline_minutes=settings.gateway_offline_minutes,
+            db_path=db_path,
+        )
+        print(f"Watchdog site {cave.cave_id}: {len(hbs)} probes checked, {len(alerts)} alerts")
+        for hb in hbs:
+            age = f"{hb.age_minutes:.1f} min" if hb.age_minutes is not None else "no readings"
+            print(f"  {hb.sensor_id}: {hb.status} ({age})")
+        if alerts:
+            haccp.save_alerts(alerts, db_path=db_path)
+            all_alerts.extend(alerts)
+    if args.notify and all_alerts:
+        deliveries = state.get_dispatcher().dispatch(all_alerts, db_path=db_path)
+        print(f"Dispatched {len(deliveries)} notification attempts.")
+    return 0
+
+
+def _cmd_test_notify(args: argparse.Namespace) -> int:
+    state = AppState()
+    db_path = state.ensure_initialized(seed_if_empty=True)
+    cave = state.get_cave_or_raise(args.cave)
+    channels = [args.channel] if args.channel else None
+    records = state.get_dispatcher().send_test_notification(
+        cave_id=cave.cave_id,
+        channels=channels,
+        dry_run=args.dry_run,
+        db_path=db_path,
+    )
+    print(f"Test notifications processed for {cave.cave_id}: {len(records)}")
+    for rec in records:
+        print(f"  {rec.channel}: {rec.status} ({rec.detail})")
+    return 0
+
+
 def _cmd_serve(args: argparse.Namespace) -> int:
     state = AppState()
     state.ensure_initialized(seed_if_empty=True)
-    uvicorn.run(
-        "cheesestral.api.app:app",
-        host=args.host,
-        port=args.port,
-        reload=args.reload,
-    )
+    collector = None
+    if args.enable_collector:
+        collector = state.get_collector()
+        collector.start()
+        print("Background edge collector started alongside API server.")
+    try:
+        uvicorn.run(
+            "cheesestral.api.app:app",
+            host=args.host,
+            port=args.port,
+            reload=args.reload,
+        )
+    finally:
+        if collector is not None:
+            collector.stop()
     return 0
 
 
@@ -551,7 +656,56 @@ def build_parser() -> argparse.ArgumentParser:
     srv.add_argument("--host", default="127.0.0.1", help="Bind host address.")
     srv.add_argument("--port", type=int, default=8420, help="Bind TCP port.")
     srv.add_argument("--reload", action="store_true", help="Enable automatic code reload.")
+    srv.add_argument(
+        "--enable-collector",
+        action="store_true",
+        help="Run the background edge collector loop alongside the API server.",
+    )
     srv.set_defaults(func=_cmd_serve)
+
+    col = subparsers.add_parser(
+        "collect",
+        help="Run the edge telemetry collector for watched folders and optional Modbus TCP.",
+    )
+    col.add_argument("--once", action="store_true", help="Run a single collection cycle and exit.")
+    col.add_argument("--interval", type=int, default=60, help="Polling interval in seconds.")
+    col.add_argument("--watch-dir", default=None, help="Directory monitored for CSV or JSON drops.")
+    col.add_argument("--modbus-host", default=None, help="Optional Modbus TCP gateway host.")
+    col.add_argument("--modbus-port", type=int, default=502, help="Optional Modbus TCP port.")
+    col.add_argument("--notify", action="store_true", help="Dispatch alerts detected during polling.")
+    col.set_defaults(func=_cmd_collect)
+
+    wd = subparsers.add_parser(
+        "watchdog",
+        help="Evaluate probe heartbeats and flag stale sensors or offline gateways.",
+    )
+    wd.add_argument("--cave", default=None, help="Optional single site identifier.")
+    wd.add_argument("--stale-minutes", type=int, default=None, help="Override stale sensor threshold.")
+    wd.add_argument("--notify", action="store_true", help="Dispatch alerts through configured channels.")
+    wd.add_argument(
+        "--use-latest-anchor",
+        action="store_true",
+        help="Anchor heartbeat evaluation to each site latest stored reading.",
+    )
+    wd.set_defaults(func=_cmd_watchdog)
+
+    tn = subparsers.add_parser(
+        "test-notify",
+        help="Send a test alert through outbound notification channels.",
+    )
+    tn.add_argument("--cave", default=DEFAULT_CLI_CAVE, help="Target site identifier.")
+    tn.add_argument(
+        "--channel",
+        choices=("local_relay", "gsm_sms", "smtp", "webhook"),
+        default=None,
+        help="Optional single outbound channel name.",
+    )
+    tn.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Log test delivery without firing external hardware or network transports.",
+    )
+    tn.set_defaults(func=_cmd_test_notify)
 
     return parser
 

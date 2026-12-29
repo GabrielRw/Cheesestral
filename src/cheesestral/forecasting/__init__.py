@@ -2,6 +2,7 @@
 
 from cheesestral.forecasting.backtest import run_rolling_backtest
 from cheesestral.forecasting.detectors import (
+    detect_compressor_current_anomaly,
     detect_compressor_drift,
     detect_condensation_risk,
     detect_cooling_humidifier_conflict,
@@ -33,6 +34,7 @@ __all__ = [
     "aggregate_cave_telemetry",
     "causal_ema_lag",
     "conformal_calibrate_quantiles",
+    "detect_compressor_current_anomaly",
     "detect_compressor_drift",
     "detect_condensation_risk",
     "detect_cooling_humidifier_conflict",

@@ -241,6 +241,104 @@
       </section>
     </section>
 
+    <section class="panel" aria-labelledby="edge-heading">
+      <div class="panel-header">
+        <div>
+          <h2 id="edge-heading" class="panel-title">Edge Collector, CT Watchdog, and Outbound Alerting</h2>
+          <p class="panel-subtitle">Local polling daemons, live probe heartbeat monitoring, manual CT reading push, and offline notification routing.</p>
+        </div>
+        <span class="panel-meta-tag" id="edge-overall-tag">Checking edge status</span>
+      </div>
+
+      <div class="edge-grid">
+        <div class="edge-col">
+          <div class="edge-col-header">
+            <h3 class="subpanel-title">Live Edge Ingestion and Stale Watchdog</h3>
+            <button id="run-watchdog-btn" type="button" class="btn btn-secondary btn-compact">Run Watchdog Check</button>
+          </div>
+
+          <div id="edge-ingestion-chips" class="edge-chips-grid">
+            <div class="edge-chip"><span class="edge-chip-label">Modbus TCP</span><span class="badge badge-info">Pending</span></div>
+            <div class="edge-chip"><span class="edge-chip-label">Watched Folder</span><span class="badge badge-info">Pending</span></div>
+            <div class="edge-chip"><span class="edge-chip-label">HTTP Push API</span><span class="badge badge-ok">Ready</span></div>
+            <div class="edge-chip"><span class="edge-chip-label">Stale Sensor Watchdog</span><span class="badge badge-info">Pending</span></div>
+          </div>
+
+          <div class="edge-block">
+            <div class="mini-heading">Probe Heartbeats</div>
+            <div id="edge-heartbeats" class="heartbeat-list">
+              <div class="empty-state">No probe heartbeats loaded yet.</div>
+            </div>
+          </div>
+
+          <form id="push-reading-form" class="edge-push-box">
+            <div class="mini-heading">Push Live Sensor Reading</div>
+            <div class="push-form-grid">
+              <label class="field" for="push-sensor-id">
+                <span class="field-label">Sensor ID</span>
+                <input id="push-sensor-id" type="text" class="swiss-input" value="cf_wip" placeholder="Probe ID" required>
+              </label>
+              <label class="field" for="push-temp-c">
+                <span class="field-label">Temp (°C)</span>
+                <input id="push-temp-c" type="number" step="0.1" class="swiss-input" value="4.2" required>
+              </label>
+              <label class="field" for="push-amps">
+                <span class="field-label">Compressor Amps</span>
+                <input id="push-amps" type="number" step="0.1" min="0" class="swiss-input" placeholder="Optional">
+              </label>
+              <div class="push-btn-wrap">
+                <button id="push-reading-btn" type="submit" class="btn btn-accent">Push Reading</button>
+              </div>
+            </div>
+            <div id="push-reading-status" class="inline-status" aria-live="polite"></div>
+          </form>
+        </div>
+
+        <div class="edge-col">
+          <div class="edge-col-header">
+            <h3 class="subpanel-title">Offline Outbound Alerting and Delivery Log</h3>
+            <button id="test-notify-btn" type="button" class="btn btn-accent btn-compact">Send Test Alert (Dry Run)</button>
+          </div>
+
+          <div id="edge-channel-chips" class="edge-chips-grid">
+            <div class="edge-chip"><span class="edge-chip-label">Local Buzzer Relay</span><span class="badge badge-info">Pending</span></div>
+            <div class="edge-chip"><span class="edge-chip-label">USB GSM SMS Modem</span><span class="badge badge-info">Pending</span></div>
+            <div class="edge-chip"><span class="edge-chip-label">SMTP Email</span><span class="badge badge-info">Pending</span></div>
+            <div class="edge-chip"><span class="edge-chip-label">Webhook / ntfy</span><span class="badge badge-info">Pending</span></div>
+          </div>
+
+          <div id="edge-policy-strip" class="policy-strip">
+            <span class="policy-item">Cooldown: <strong>N/A</strong></span>
+            <span class="policy-item">Escalation: <strong>N/A</strong></span>
+            <span class="policy-item">Quiet Hours: <strong>N/A</strong></span>
+            <span class="policy-item policy-safe"><strong>Simulated Alerts Blocked</strong></span>
+          </div>
+
+          <div id="edge-notify-status" class="inline-status" aria-live="polite"></div>
+
+          <div class="edge-block">
+            <div class="mini-heading">Notification Delivery Audit Log</div>
+            <div class="table-scroll delivery-table-scroll">
+              <table class="swiss-table">
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>Channel</th>
+                    <th>Recipient</th>
+                    <th>Status</th>
+                    <th>Detail</th>
+                  </tr>
+                </thead>
+                <tbody id="edge-deliveries-body">
+                  <tr><td colspan="5" class="mono">No notification deliveries logged yet.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <section class="panel" aria-labelledby="backtest-heading">
       <div class="panel-header">
         <div>

@@ -9,6 +9,8 @@ from pathlib import Path
 from typing import Any
 
 from cheesestral.compliance import haccp
+from cheesestral.edge.collector import EdgeCollectorDaemon, WatchedFolderCollector
+from cheesestral.edge.notifier import AlertDispatcher
 from cheesestral.config import (
     CHEESE_FACTORY_DIR,
     DEFAULT_CAVES,
@@ -79,6 +81,8 @@ class AppState:
         self._backtest_cache: dict[tuple[str, int], dict[str, Any]] = {}
         self._latest_backtest: dict[str, dict[str, Any]] = {}
         self._engines: dict[str, TimestralEngine] = {}
+        self._dispatcher: AlertDispatcher | None = None
+        self._collector: EdgeCollectorDaemon | None = None
 
     @property
     def db_path(self) -> Path:
@@ -108,9 +112,14 @@ class AppState:
         return target_db
 
     def _seed_cave_telemetry_if_empty(self, cave: CaveConfig, target_db: Path) -> None:
-        """Populate a site with real unscaled dataset readings when SQLite has none."""
+        """Populate a site with real unscaled dataset readings when empty or missing CT amps."""
         stats = haccp.get_telemetry_summary_stats(cave.cave_id, db_path=target_db)
-        if stats["total_rows"] > 0:
+        needs_reseed = stats["total_rows"] == 0
+        if not needs_reseed and cave.cave_id == "cheese-factory-wip":
+            latest = haccp.get_latest_telemetry_per_sensor(cave.cave_id, db_path=target_db)
+            if latest and all(p.compressor_amps is None for p in latest):
+                needs_reseed = True
+        if not needs_reseed:
             return
         try:
             points = load_cave_telemetry(
@@ -272,6 +281,38 @@ class AppState:
             self._backtest_cache.clear()
             self._latest_backtest.clear()
 
+    def invalidate_cave_cache(self, cave_id: str) -> None:
+        """Clear cached forecasts and backtests for one site after fresh live push readings."""
+        with self._lock:
+            self._last_forecasts.pop(cave_id, None)
+            self._latest_backtest.pop(cave_id, None)
+            keys = [k for k in self._backtest_cache if k[0] == cave_id]
+            for key in keys:
+                self._backtest_cache.pop(key, None)
+
+    def get_dispatcher(self) -> AlertDispatcher:
+        """Return a cached thread safe AlertDispatcher instance."""
+        with self._lock:
+            if self._dispatcher is None:
+                self._dispatcher = AlertDispatcher(settings=get_settings())
+            return self._dispatcher
+
+    def get_collector(self) -> EdgeCollectorDaemon:
+        """Return a cached EdgeCollectorDaemon configured against the active SQLite path."""
+        target_db = self.ensure_initialized()
+        with self._lock:
+            if self._collector is None:
+                settings = get_settings()
+                caves = haccp.list_caves(db_path=target_db)
+                self._collector = EdgeCollectorDaemon(
+                    caves=caves,
+                    watch_collector=WatchedFolderCollector(settings.watch_dir),
+                    dispatcher=self.get_dispatcher(),
+                    interval_seconds=settings.collector_interval_seconds,
+                    db_path=target_db,
+                )
+            return self._collector
+
     def cache_backtest(self, cave_id: str, windows: int, report_dict: dict[str, Any]) -> None:
         """Cache a serialized BacktestReport per site and window count for instant UI reloads."""
         with self._lock:
@@ -319,6 +360,8 @@ class AppState:
                     "has_humidity": cave.has_humidity,
                     "wall_thermal_factor": cave.wall_thermal_factor,
                     "wall_thermal_lag_hours": cave.wall_thermal_lag_hours,
+                    "rated_compressor_amps": cave.rated_compressor_amps,
+                    "stale_sensor_minutes": cave.stale_sensor_minutes,
                     "last_reading_at": latest_ts.astimezone(timezone.utc).isoformat() if latest_ts else None,
                 }
             )
@@ -412,6 +455,7 @@ class AppState:
                     "dew_point_c": dp_sensor,
                     "co2_ppm": p.co2_ppm,
                     "compressor_on": p.compressor_on,
+                    "compressor_amps": p.compressor_amps,
                     "humidifier_on": p.humidifier_on,
                     "aux_temp_c": p.aux_temp_c,
                     "aux_power": p.aux_power,

@@ -254,6 +254,7 @@ def load_cheese_factory_telemetry(
                 humidity_rh=None,
                 co2_ppm=None,
                 compressor_on=duty,
+                compressor_amps=round(current_a, 3),
                 humidifier_on=None,
                 dew_point_c=None,
                 aux_temp_c=aux_temp_c,
@@ -813,6 +814,64 @@ def inject_incipient_hygrometer_drift(
             elapsed_h = (rank - onset_idx) * dt_hours
             p.humidity_rh = round(max(10.0, min(99.5, p.humidity_rh + rh_slope_pct_per_hour * elapsed_h)), 3)
             p.dew_point_c = round(compute_dew_point_c(p.temperature_c, p.humidity_rh), 3)
+    return cloned
+
+
+def inject_incipient_ct_compressor_fault(
+    points: list[TelemetryPoint],
+    onset_idx: int,
+    amps_creep_per_hour: float = 0.55,
+    temp_lag_hours: float = 6.0,
+    temp_slope_c_per_hour: float = 0.14,
+    step_minutes: int = 15,
+) -> list[TelemetryPoint]:
+    """Overlay a fouled condenser or slow refrigerant leak where current climbs before air temp.
+
+    Compressor amperage rises immediately at onset_idx while box air temperature holds
+    steady for temp_lag_hours before drifting upward past the cooling ceiling.
+    """
+    cloned = _clone_sorted_points(points)
+    timestamps = _unique_timestamps(cloned)
+    ts_to_rank = {ts: i for i, ts in enumerate(timestamps)}
+    dt_hours = max(1.0 / 60.0, step_minutes / 60.0)
+
+    for p in cloned:
+        rank = ts_to_rank[p.timestamp]
+        if rank >= onset_idx:
+            elapsed_h = (rank - onset_idx) * dt_hours
+            base_amps = p.compressor_amps if p.compressor_amps is not None else 10.0
+            new_amps = round(base_amps + amps_creep_per_hour * elapsed_h, 3)
+            p.compressor_amps = new_amps
+            p.compressor_on = round(max(0.0, min(1.0, new_amps / CHEESE_FACTORY_MAX_CURRENT_A)), 4)
+            if elapsed_h > temp_lag_hours:
+                lag_elapsed = elapsed_h - temp_lag_hours
+                p.temperature_c = round(p.temperature_c + temp_slope_c_per_hour * lag_elapsed, 3)
+                if p.humidity_rh is not None:
+                    p.dew_point_c = round(compute_dew_point_c(p.temperature_c, p.humidity_rh), 3)
+    return cloned
+
+
+def inject_dead_compressor_fault(
+    points: list[TelemetryPoint],
+    onset_idx: int,
+    temp_slope_c_per_hour: float = 0.35,
+    step_minutes: int = 15,
+) -> list[TelemetryPoint]:
+    """Overlay a breaker trip where compressor current drops to zero and room temp climbs."""
+    cloned = _clone_sorted_points(points)
+    timestamps = _unique_timestamps(cloned)
+    ts_to_rank = {ts: i for i, ts in enumerate(timestamps)}
+    dt_hours = max(1.0 / 60.0, step_minutes / 60.0)
+
+    for p in cloned:
+        rank = ts_to_rank[p.timestamp]
+        if rank >= onset_idx:
+            elapsed_h = (rank - onset_idx) * dt_hours
+            p.compressor_amps = 0.0
+            p.compressor_on = 0.0
+            p.temperature_c = round(p.temperature_c + temp_slope_c_per_hour * elapsed_h, 3)
+            if p.humidity_rh is not None:
+                p.dew_point_c = round(compute_dew_point_c(p.temperature_c, p.humidity_rh), 3)
     return cloned
 
 

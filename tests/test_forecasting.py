@@ -15,6 +15,7 @@ from cheesestral.forecasting import (
     aggregate_cave_telemetry,
     causal_ema_lag,
     conformal_calibrate_quantiles,
+    detect_compressor_current_anomaly,
     detect_compressor_drift,
     detect_condensation_risk,
     detect_cooling_humidifier_conflict,
@@ -31,7 +32,9 @@ from cheesestral.ingestion.datasets import (
     inject_compressor_drift,
     inject_condensation_event,
     inject_cooling_humidifier_conflict,
+    inject_dead_compressor_fault,
     inject_hygrometer_drift,
+    inject_incipient_ct_compressor_fault,
     load_cave_telemetry,
 )
 from cheesestral.ingestion.weather import load_cached_weather
@@ -235,7 +238,10 @@ def test_round4_backtest_conformal_and_real_sites() -> None:
     assert isinstance(rep_cf, BacktestReport)
     assert rep_cf.model_used == "mistralai/Timestral-28M"
     assert rep_cf.context_steps == 672
-    assert rep_cf.clean_false_positive_rates == {"compressor_drift": 0.0}
+    assert rep_cf.clean_false_positive_rates == {
+        "compressor_drift": 0.0,
+        "compressor_current_anomaly": 0.0,
+    }
     ab_names_cf = [a["name"] for a in rep_cf.ablations]
     assert "Timestral 28M + Conformal" in ab_names_cf
     assert rep_cf.real_event_evaluation is not None
@@ -256,3 +262,65 @@ def test_round4_backtest_conformal_and_real_sites() -> None:
     assert rep_a.real_event_evaluation["detected_events"] == 2
     assert rep_a.real_event_evaluation["recall_pct"] == 100.0
     assert len(rep_a.window_traces) == 8
+
+
+def test_round5_ct_clamp_compressor_current_diagnostics() -> None:
+    cave = get_cave_config("cheese-factory-wip")
+    pts = load_cave_telemetry("cheese-factory-wip", max_steps=320)
+    weather = load_cached_weather("cheese-factory-wip")
+
+    # Clean real cheese factory trace triggers zero CT current false alarms
+    fc_clean = forecast_cave(cave, pts, weather=weather, horizon_hours=16, backend="auto")
+    assert detect_compressor_current_anomaly(cave, fc_clean, pts, simulated=False) == []
+
+    # Verify compressor_amps enters aggregated dataframe
+    agg, _ = aggregate_cave_telemetry(pts)
+    assert "compressor_amps" in agg.columns and agg["compressor_amps"].notna().any()
+
+    # Mode A: dead compressor / tripped breaker
+    dead_pts = inject_dead_compressor_fault(pts, onset_idx=len(pts) - 24)
+    fc_dead = forecast_cave(cave, dead_pts, weather=weather, horizon_hours=16, backend="auto")
+    a_dead = detect_compressor_current_anomaly(cave, fc_dead, dead_pts, simulated=True)
+    assert len(a_dead) == 1 and a_dead[0].severity == "critical" and a_dead[0].simulated is True
+
+    # Mode B: sustained overcurrent / locked rotor (> 16.0 * 1.25 = 20.0 A)
+    oc_pts = [p.model_copy(deep=True) for p in pts]
+    for p in oc_pts[-6:]:
+        p.compressor_amps = 23.5
+    fc_oc = forecast_cave(cave, oc_pts, weather=weather, horizon_hours=16, backend="auto")
+    a_oc = detect_compressor_current_anomaly(cave, fc_oc, oc_pts, simulated=True)
+    assert len(a_oc) == 1 and a_oc[0].severity == "critical" and a_oc[0].simulated is True
+
+    # Mode C: incipient amperage creep before box temperature breach
+    creep_pts = inject_incipient_ct_compressor_fault(
+        pts,
+        onset_idx=len(pts) - 32,
+        amps_creep_per_hour=0.85,
+        temp_lag_hours=8.0,
+        temp_slope_c_per_hour=0.22,
+    )
+    fc_creep = forecast_cave(cave, creep_pts, weather=weather, horizon_hours=16, backend="auto")
+    a_creep = detect_compressor_current_anomaly(cave, fc_creep, creep_pts, simulated=True)
+    assert len(a_creep) == 1 and a_creep[0].category == "compressor_current_anomaly"
+    assert a_creep[0].simulated is True
+
+    for alert in a_dead + a_oc + a_creep:
+        _assert_no_prose_dashes(alert.title)
+        _assert_no_prose_dashes(alert.detail)
+        if alert.corrective_action:
+            _assert_no_prose_dashes(alert.corrective_action)
+
+    # Full 8 window backtest verifies 0.0% clean FPR and > +2.0 h pre breach lead time
+    rep = run_rolling_backtest(
+        cave="cheese-factory-wip",
+        windows=8,
+        horizon_steps=64,
+        backend="auto",
+        evaluate_ablations=False,
+    )
+    assert rep.clean_false_positive_rates["compressor_current_anomaly"] == 0.0
+    assert rep.clean_false_positive_rates["compressor_drift"] == 0.0
+    ct_scenario = next(s for s in rep.fault_scenarios if s["scenario"] == "compressor_current_anomaly")
+    assert ct_scenario["detected"] is True
+    assert ct_scenario["pre_breach_lead_time_hours"] is not None
+    assert ct_scenario["pre_breach_lead_time_hours"] > 2.0
