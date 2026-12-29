@@ -30,6 +30,10 @@
     selectedAuditId: null,
     edgeStatus: null,
     edgeDeliveries: [],
+    iclStatus: null,
+    iclReport: null,
+    iclLabels: [],
+    iclClassification: null,
   };
 
   const CATEGORY_LABELS = {
@@ -1375,6 +1379,257 @@
     renderRindAudits();
     renderForecastChart();
     loadEdgeData();
+    loadIclData();
+  }
+
+  async function loadIclData() {
+    if (!state.currentCaveId) return;
+    const cid = encodeURIComponent(state.currentCaveId);
+    const tag = byId("icl-status-tag");
+    try {
+      const [statusRes, labelsRes] = await Promise.all([
+        fetch("/api/icl/status"),
+        fetch("/api/caves/" + cid + "/event-labels"),
+      ]);
+      if (statusRes.ok) {
+        state.iclStatus = await statusRes.json();
+      }
+      if (labelsRes.ok) {
+        const list = await labelsRes.json();
+        state.iclLabels = Array.isArray(list) ? list : [];
+      }
+    } catch (_) {
+      // Keep dashboard functional if ICL routes are unreachable
+    }
+    if (state.iclStatus && state.iclStatus.available) {
+      tag.textContent = "Timestral Ops v" + (state.iclStatus.version || "0.1.0") + " Ready";
+      tag.className = "panel-meta-tag tag-ok";
+    } else {
+      tag.textContent = "Timestral Ops Optional (Not Installed)";
+      tag.className = "panel-meta-tag";
+    }
+    renderIclLabels();
+  }
+
+  function renderIclImputation() {
+    const report = state.iclReport;
+    const summaryEl = byId("icl-imputation-summary");
+    const chartEl = byId("icl-imputation-chart");
+    if (window.CheesestralCharts && window.CheesestralCharts.renderImputationChart) {
+      window.CheesestralCharts.renderImputationChart(chartEl, report);
+    }
+    if (!report) {
+      summaryEl.hidden = true;
+      return;
+    }
+    const gaps = Array.isArray(report.gaps) ? report.gaps : [];
+    const first = gaps.find((g) => g.metric === "temperature_c") || gaps[0];
+    const items = [
+      "<span class='metric-pill'>Gaps: <strong>" + gaps.length + "</strong></span>",
+      "<span class='metric-pill'>Latency: <strong>" + Number(report.inference_ms || 0).toFixed(1) + " ms</strong></span>",
+    ];
+    if (first) {
+      if (typeof first.bidirectional_mae === "number" && typeof first.linear_mae === "number") {
+        items.push(
+          "<span class='metric-pill'>Bidir MAE: <strong>" + first.bidirectional_mae.toFixed(3) + " °C</strong></span>",
+          "<span class='metric-pill'>Linear MAE: <strong>" + first.linear_mae.toFixed(3) + " °C</strong></span>"
+        );
+      }
+      const riskText = first.excursion_risk_p90 ? "P90 Excursion Risk" : "Within Spec";
+      items.push(
+        "<span class='metric-pill'>Status: <strong>" + escapeHtml(riskText) + "</strong></span>"
+      );
+    }
+    summaryEl.innerHTML = items.join("");
+    summaryEl.hidden = false;
+  }
+
+  function renderIclLabels() {
+    const body = byId("icl-labels-body");
+    const rows = state.iclLabels || [];
+    if (rows.length === 0) {
+      body.innerHTML = "<tr><td colspan='4' class='mono'>No labeled windows stored yet.</td></tr>";
+      return;
+    }
+    body.innerHTML = rows
+      .map((r) => {
+        const lbl = cleanDisplayText(r.label);
+        const src = r.source === "dataset_bootstrap" ? "Bootstrap" : "Operator";
+        return (
+          "<tr>" +
+          "<td><span class='badge badge-info'>" + escapeHtml(lbl) + "</span></td>" +
+          "<td class='mono'>" + formatTime(r.start_ts) + "</td>" +
+          "<td>" + escapeHtml(src) + "</td>" +
+          "<td><button type='button' class='btn btn-secondary btn-compact icl-del-btn' data-label-id='" + escapeHtml(r.id) + "'>Delete</button></td>" +
+          "</tr>"
+        );
+      })
+      .join("");
+
+    body.querySelectorAll(".icl-del-btn").forEach((btn) => {
+      btn.addEventListener("click", async function () {
+        const id = btn.getAttribute("data-label-id");
+        if (!id || !state.currentCaveId) return;
+        const cid = encodeURIComponent(state.currentCaveId);
+        const res = await fetch("/api/caves/" + cid + "/event-labels/" + encodeURIComponent(id), {
+          method: "DELETE",
+        });
+        if (res.ok) {
+          await loadIclData();
+        }
+      });
+    });
+  }
+
+  function renderIclClassification() {
+    const box = byId("icl-classify-result");
+    const res = state.iclClassification;
+    if (!res) {
+      box.hidden = true;
+      return;
+    }
+    const probs = res.probabilities && typeof res.probabilities === "object" ? res.probabilities : {};
+    const bars = Object.keys(probs)
+      .sort((a, b) => Number(probs[b]) - Number(probs[a]))
+      .map((k) => {
+        const pct = Math.max(0, Math.min(100, Number(probs[k]) * 100));
+        return (
+          "<div class='icl-prob-row'>" +
+          "<span>" + escapeHtml(cleanDisplayText(k)) + "</span>" +
+          "<div class='icl-prob-track'><div class='icl-prob-fill' style='width:" + pct.toFixed(1) + "%'></div></div>" +
+          "<span>" + pct.toFixed(1) + "%</span>" +
+          "</div>"
+        );
+      })
+      .join("");
+    box.innerHTML =
+      "<div class='rind-meta-badges'>" +
+      "<span class='badge badge-ok'>Predicted: " + escapeHtml(cleanDisplayText(res.predicted_label)) + "</span>" +
+      "<span class='badge badge-info'>Confidence: " + (Number(res.confidence || 0) * 100).toFixed(1) + "%</span>" +
+      "<span class='badge badge-info'>LOO Acc: " + (Number(res.loo_accuracy || 0) * 100).toFixed(1) + "%</span>" +
+      "<span class='badge badge-info'>" + Number(res.inference_ms || 0).toFixed(1) + " ms</span>" +
+      "</div>" +
+      bars +
+      "<div class='disclaimer-box'>" + escapeHtml(cleanDisplayText(res.advisory_note || "")) + "</div>";
+    box.hidden = false;
+  }
+
+  async function runIclImputation(simulateGapSteps) {
+    if (!state.currentCaveId) return;
+    const statusEl = byId("icl-imputation-status");
+    const scanBtn = byId("icl-scan-btn");
+    const demoBtn = byId("icl-demo-btn");
+    scanBtn.disabled = true;
+    demoBtn.disabled = true;
+    statusEl.className = "inline-status";
+    statusEl.textContent = simulateGapSteps
+      ? "Running bidirectional outage demo."
+      : "Scanning telemetry for real missing spans.";
+    try {
+      const cid = encodeURIComponent(state.currentCaveId);
+      const body = { min_gap_steps: 2 };
+      if (simulateGapSteps) body.simulate_gap_steps = simulateGapSteps;
+      const res = await apiFetch("/api/caves/" + cid + "/impute-gaps", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      state.iclReport = await res.json();
+      renderIclImputation();
+      statusEl.className = "inline-status ok";
+      statusEl.textContent = "Completed diagnostic reconstruction in " + Number(state.iclReport.inference_ms || 0).toFixed(1) + " ms.";
+    } catch (err) {
+      statusEl.className = "inline-status error";
+      statusEl.textContent = "Imputation failed: " + err.message;
+    } finally {
+      scanBtn.disabled = false;
+      demoBtn.disabled = false;
+    }
+  }
+
+  async function bootstrapIclLabels() {
+    if (!state.currentCaveId) return;
+    const statusEl = byId("icl-tagger-status");
+    const btn = byId("icl-bootstrap-btn");
+    btn.disabled = true;
+    statusEl.className = "inline-status";
+    statusEl.textContent = "Seeding event labels from real site logs.";
+    try {
+      const cid = encodeURIComponent(state.currentCaveId);
+      const res = await apiFetch("/api/caves/" + cid + "/event-labels/bootstrap", { method: "POST" });
+      const payload = await res.json();
+      state.iclLabels = Array.isArray(payload.labels) ? payload.labels : [];
+      renderIclLabels();
+      statusEl.className = "inline-status ok";
+      statusEl.textContent = "Seeded " + (payload.bootstrapped || 0) + " windows (" + (payload.total || 0) + " total saved).";
+    } catch (err) {
+      statusEl.className = "inline-status error";
+      statusEl.textContent = "Bootstrap failed: " + err.message;
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function saveLatestEventLabel(evt) {
+    evt.preventDefault();
+    if (!state.currentCaveId) return;
+    const statusEl = byId("icl-tagger-status");
+    const series = state.telemetrySeries || [];
+    if (series.length < 2) {
+      statusEl.className = "inline-status error";
+      statusEl.textContent = "Telemetry history is too short to tag a window.";
+      return;
+    }
+    const endPt = series[series.length - 1];
+    const startPt = series[Math.max(0, series.length - 32)];
+    const label = byId("icl-label-select").value;
+    const notes = byId("icl-label-notes").value.trim() || null;
+    try {
+      const cid = encodeURIComponent(state.currentCaveId);
+      await apiFetch("/api/caves/" + cid + "/event-labels", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          label,
+          start_ts: startPt.timestamp,
+          end_ts: endPt.timestamp,
+          notes,
+        }),
+      });
+      byId("icl-label-notes").value = "";
+      statusEl.className = "inline-status ok";
+      statusEl.textContent = "Saved operator tag: " + cleanDisplayText(label) + ".";
+      await loadIclData();
+    } catch (err) {
+      statusEl.className = "inline-status error";
+      statusEl.textContent = "Failed to save label: " + err.message;
+    }
+  }
+
+  async function classifyLatestWindow() {
+    if (!state.currentCaveId) return;
+    const statusEl = byId("icl-tagger-status");
+    const btn = byId("icl-classify-btn");
+    btn.disabled = true;
+    statusEl.className = "inline-status";
+    statusEl.textContent = "Running frozen Timestral LOO Ridge classification.";
+    try {
+      const cid = encodeURIComponent(state.currentCaveId);
+      const res = await apiFetch("/api/caves/" + cid + "/classify-window", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ window_steps: 32 }),
+      });
+      state.iclClassification = await res.json();
+      renderIclClassification();
+      statusEl.className = "inline-status ok";
+      statusEl.textContent = "Classified window in " + Number(state.iclClassification.inference_ms || 0).toFixed(1) + " ms.";
+    } catch (err) {
+      statusEl.className = "inline-status error";
+      statusEl.textContent = "Classification failed: " + err.message;
+    } finally {
+      btn.disabled = false;
+    }
   }
 
   async function autoLoadBacktest() {
@@ -1666,6 +1921,11 @@
     byId("run-watchdog-btn").addEventListener("click", runWatchdogCheck);
     byId("push-reading-form").addEventListener("submit", pushLiveReading);
     byId("test-notify-btn").addEventListener("click", sendTestNotification);
+    byId("icl-scan-btn").addEventListener("click", () => runIclImputation(null));
+    byId("icl-demo-btn").addEventListener("click", () => runIclImputation(32));
+    byId("icl-bootstrap-btn").addEventListener("click", bootstrapIclLabels);
+    byId("icl-classify-btn").addEventListener("click", classifyLatestWindow);
+    byId("icl-label-form").addEventListener("submit", saveLatestEventLabel);
 
     byId("clear-sim-btn").addEventListener("click", async function () {
       state.scenario = "none";
@@ -1680,6 +1940,10 @@
       state.forecast = null;
       state.backtestReport = null;
       state.btWindow = "all";
+      state.iclReport = null;
+      state.iclClassification = null;
+      renderIclImputation();
+      renderIclClassification();
       state.simulatedForecast = false;
       state.simulatedAlerts = [];
       state.scenario = "none";

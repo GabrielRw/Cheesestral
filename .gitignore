@@ -22,3 +22,6 @@ data/models/
 data/raw/zenodo_cold_storage/
 data/raw/zenodo_hvac/myData_AHU03.xlsx
 data/raw/cheese_factory/SensorData_1min_202108022132.csv
+
+# Standalone extension library (can be moved to its own repository)
+timestral-ops/

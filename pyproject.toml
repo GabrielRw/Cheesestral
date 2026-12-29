@@ -28,6 +28,14 @@ dependencies = [
     "timestral @ git+https://github.com/mistralai/timestral.git",
 ]
 
+[project.optional-dependencies]
+ops = [
+    "timestral-ops @ git+https://github.com/GabrielRw/timestral-ops.git",
+]
+icl = [
+    "timestral-ops @ git+https://github.com/GabrielRw/timestral-ops.git",
+]
+
 [project.scripts]
 cheesestral = "cheesestral.cli:main"
 

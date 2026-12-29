@@ -32,8 +32,15 @@ from cheesestral.edge.collector import ingest_push_readings
 from cheesestral.edge.watchdog import evaluate_site_heartbeats
 from cheesestral.forecasting.backtest import run_rolling_backtest
 from cheesestral.forecasting.detectors import run_all_detectors
+from cheesestral.forecasting.icl import (
+    bootstrap_site_event_labels,
+    classify_event_window,
+    get_timestral_icl_version,
+    is_timestral_icl_available,
+    reconstruct_outage_gaps,
+)
 from cheesestral.ingestion.sensors import SensorExportFormat, parse_sensor_export
-from cheesestral.schemas import SensorPushReading
+from cheesestral.schemas import LabeledEventWindow, SensorPushReading
 from cheesestral.vision.pixtral_addon import get_sample_rind_paths, inspect_rind
 
 HUMIDITY_ONLY_SCENARIOS: set[str] = {
@@ -145,6 +152,38 @@ class NotifyTestRequest(BaseModel):
     cave_id: str
     channels: list[str] | None = None
     dry_run: bool = True
+
+
+class ImputeGapsRequest(BaseModel):
+    """Request body for read only diagnostic outage gap imputation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    model_id: str | None = None
+    min_gap_steps: int = Field(default=2, ge=1, le=96)
+    simulate_gap_steps: int | None = Field(default=None, ge=4, le=96)
+
+
+class EventLabelCreateRequest(BaseModel):
+    """Request body creating one operator event label window."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    label: str = Field(min_length=1, max_length=64)
+    start_ts: datetime
+    end_ts: datetime
+    notes: str | None = Field(default=None, max_length=500)
+
+
+class ClassifyWindowRequest(BaseModel):
+    """Request body classifying a telemetry window with frozen Timestral embeddings."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    start_ts: datetime | None = None
+    end_ts: datetime | None = None
+    model_id: str | None = None
+    window_steps: int = Field(default=32, ge=8, le=128)
 
 
 async def _read_upload_limited(upload: UploadFile, max_bytes: int = MAX_UPLOAD_BYTES) -> bytes:
@@ -874,6 +913,144 @@ def create_app(state: AppState | None = None) -> FastAPI:
             db_path=target_db,
         )
         return [rec.model_dump(mode="json") for rec in records]
+
+    @application.get("/api/icl/status")
+    def get_icl_status() -> dict[str, Any]:
+        return {
+            "available": is_timestral_icl_available(),
+            "version": get_timestral_icl_version(),
+            "lora_enabled": False,
+            "haccp_guardrail": "Diagnostic imputation never mutates raw SQLite telemetry or HACCP PDF exports.",
+        }
+
+    @application.post("/api/caves/{cave_id}/impute-gaps")
+    def impute_site_gaps(cave_id: str, payload: ImputeGapsRequest) -> dict[str, Any]:
+        try:
+            cave = app_state.get_cave_or_raise(cave_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+        if not is_timestral_icl_available():
+            raise HTTPException(
+                status_code=503,
+                detail="Optional timestral-ops package is not installed.",
+            )
+
+        target_db = app_state.ensure_initialized()
+        telemetry = haccp.get_telemetry(cave.cave_id, db_path=target_db)
+        if not telemetry:
+            raise HTTPException(status_code=404, detail="No telemetry stored for this site.")
+        weather = app_state.get_cave_weather(cave) if cave.has_matched_weather else None
+        try:
+            report = reconstruct_outage_gaps(
+                cave=cave,
+                telemetry=telemetry,
+                weather=weather,
+                model_id=payload.model_id,
+                min_gap_steps=payload.min_gap_steps,
+                simulate_gap_steps=payload.simulate_gap_steps,
+            )
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return report.model_dump(mode="json")
+
+    @application.get("/api/caves/{cave_id}/event-labels")
+    def list_site_event_labels(cave_id: str) -> list[dict[str, Any]]:
+        try:
+            cave = app_state.get_cave_or_raise(cave_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        target_db = app_state.ensure_initialized()
+        return [r.model_dump(mode="json") for r in haccp.list_event_labels(cave.cave_id, db_path=target_db)]
+
+    @application.post("/api/caves/{cave_id}/event-labels")
+    def create_site_event_label(cave_id: str, payload: EventLabelCreateRequest) -> dict[str, Any]:
+        try:
+            cave = app_state.get_cave_or_raise(cave_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        start_utc = payload.start_ts if payload.start_ts.tzinfo else payload.start_ts.replace(tzinfo=timezone.utc)
+        end_utc = payload.end_ts if payload.end_ts.tzinfo else payload.end_ts.replace(tzinfo=timezone.utc)
+        if end_utc < start_utc:
+            raise HTTPException(status_code=400, detail="Event end timestamp must be on or after start timestamp.")
+        target_db = app_state.ensure_initialized()
+        rec = LabeledEventWindow(
+            id=f"lbl_{uuid.uuid4().hex[:12]}",
+            cave_id=cave.cave_id,
+            label=payload.label.strip().lower().replace(" ", "_"),
+            start_ts=start_utc.astimezone(timezone.utc),
+            end_ts=end_utc.astimezone(timezone.utc),
+            notes=payload.notes.strip() if payload.notes else None,
+            source="operator",
+            created_at=datetime.now(timezone.utc),
+        )
+        haccp.save_event_label(rec, db_path=target_db)
+        return rec.model_dump(mode="json")
+
+    @application.delete("/api/caves/{cave_id}/event-labels/{label_id}")
+    def delete_site_event_label(cave_id: str, label_id: str) -> dict[str, Any]:
+        try:
+            cave = app_state.get_cave_or_raise(cave_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        target_db = app_state.ensure_initialized()
+        deleted = haccp.delete_event_label(label_id, cave_id=cave.cave_id, db_path=target_db)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Event label not found.")
+        return {"deleted": True, "id": label_id}
+
+    @application.post("/api/caves/{cave_id}/event-labels/bootstrap")
+    def bootstrap_event_labels_endpoint(cave_id: str) -> dict[str, Any]:
+        try:
+            cave = app_state.get_cave_or_raise(cave_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        target_db = app_state.ensure_initialized()
+        telemetry = haccp.get_telemetry(cave.cave_id, db_path=target_db)
+        if not telemetry:
+            raise HTTPException(status_code=404, detail="No telemetry stored for this site.")
+        records = bootstrap_site_event_labels(cave, telemetry)
+        saved = haccp.save_event_labels(records, db_path=target_db)
+        all_labels = haccp.list_event_labels(cave.cave_id, db_path=target_db)
+        return {
+            "bootstrapped": saved,
+            "total": len(all_labels),
+            "labels": [r.model_dump(mode="json") for r in all_labels],
+        }
+
+    @application.post("/api/caves/{cave_id}/classify-window")
+    def classify_site_window(cave_id: str, payload: ClassifyWindowRequest) -> dict[str, Any]:
+        try:
+            cave = app_state.get_cave_or_raise(cave_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        if not is_timestral_icl_available():
+            raise HTTPException(
+                status_code=503,
+                detail="Optional timestral-ops package is not installed.",
+            )
+        target_db = app_state.ensure_initialized()
+        telemetry = haccp.get_telemetry(cave.cave_id, db_path=target_db)
+        if not telemetry:
+            raise HTTPException(status_code=404, detail="No telemetry stored for this site.")
+        labels = haccp.list_event_labels(cave.cave_id, db_path=target_db)
+        try:
+            result = classify_event_window(
+                cave=cave,
+                telemetry=telemetry,
+                labeled_windows=labels,
+                target_start_ts=payload.start_ts,
+                target_end_ts=payload.end_ts,
+                model_id=payload.model_id,
+                window_steps=payload.window_steps,
+            )
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return result.model_dump(mode="json")
 
     return application
 

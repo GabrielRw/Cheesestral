@@ -399,9 +399,9 @@ def aggregate_cave_telemetry(
     agg = agg.reindex(full_index)
     agg.index.name = "timestamp"
 
-    agg["temp_spread"] = agg["temp_spread"].fillna(0.0)
+    agg["temp_spread"] = agg["temp_spread"].where(agg["temp_mean"].isna(), agg["temp_spread"].fillna(0.0))
     if agg["rh_mean"].notna().any():
-        agg["rh_spread"] = agg["rh_spread"].fillna(0.0)
+        agg["rh_spread"] = agg["rh_spread"].where(agg["rh_mean"].isna(), agg["rh_spread"].fillna(0.0))
         agg["dew_point_c"] = dew_point_c(agg["temp_mean"].to_numpy(), agg["rh_mean"].to_numpy())
     else:
         agg["rh_spread"] = np.nan
@@ -650,37 +650,64 @@ class TimestralEngine:
     def load_error(self) -> str | None:
         return self._load_error
 
+    @property
+    def forecaster(self):
+        return self._forecaster
+
+    def get_forecaster(self):
+        """Return the loaded TimestralForecaster instance, loading offline weights if needed."""
+        if not self.load():
+            raise RuntimeError(f"Timestral model unavailable: {self._load_error}")
+        return self._forecaster
+
     def _build_past_covariates(
         self,
         agg: pd.DataFrame,
         use_humidity: bool,
         temp_fallback: float,
+        preserve_nans: bool = True,
     ) -> np.ndarray:
-        """Build past covariates strictly from real observed channels and spreads."""
+        """Build past covariates strictly from real observed channels and spreads.
+
+        When preserve_nans is True, genuine missing interior bins remain NaN so
+        Timestral constructs accurate observation masks rather than treating
+        linearly interpolated values as real measurements.
+        """
+        def _prep(series: pd.Series, fallback: float) -> np.ndarray:
+            arr = series.to_numpy(dtype=float)
+            return arr.copy() if preserve_nans else _fill_array(arr, fallback)
+
         channels: list[np.ndarray] = [
-            _fill_array(agg["temp_spread"].to_numpy(), 0.0),
+            _prep(agg["temp_spread"], 0.0),
         ]
         if use_humidity and agg["rh_spread"].notna().any():
-            channels.append(_fill_array(agg["rh_spread"].to_numpy(), 0.0))
+            channels.append(_prep(agg["rh_spread"], 0.0))
         if agg["compressor_on"].notna().any():
-            channels.append(_fill_array(agg["compressor_on"].to_numpy(), 0.0))
+            channels.append(_prep(agg["compressor_on"], 0.0))
         if "compressor_amps" in agg.columns and agg["compressor_amps"].notna().any():
-            channels.append(_fill_array(agg["compressor_amps"].to_numpy(), 0.0))
+            channels.append(_prep(agg["compressor_amps"], 0.0))
         if agg["humidifier_on"].notna().any():
-            channels.append(_fill_array(agg["humidifier_on"].to_numpy(), 0.0))
+            channels.append(_prep(agg["humidifier_on"], 0.0))
         if "aux_temp_c" in agg.columns and agg["aux_temp_c"].notna().any():
-            aux_t = _fill_array(agg["aux_temp_c"].to_numpy(), temp_fallback)
-            base_t = _fill_array(agg["temp_mean"].to_numpy(), temp_fallback)
-            # Winsorize auxiliary temperature spikes (e.g. 42 C door probe blips)
-            q02, q98 = np.percentile(aux_t, [2.0, 98.0])
-            aux_clean = np.clip(aux_t, q02, q98)
+            aux_t = _prep(agg["aux_temp_c"], temp_fallback)
+            base_t = _prep(agg["temp_mean"], temp_fallback)
+            finite_aux = np.isfinite(aux_t)
+            if np.any(finite_aux):
+                q02, q98 = np.nanpercentile(aux_t, [2.0, 98.0])
+                aux_clean = aux_t.copy()
+                aux_clean[finite_aux] = np.clip(aux_t[finite_aux], q02, q98)
+            else:
+                aux_clean = aux_t.copy()
             channels.append(aux_clean)
             # Include delta only when aux measures comparable room air (skip coil frost probes)
             raw_delta = aux_clean - base_t
-            if abs(float(np.median(raw_delta))) <= 15.0:
-                channels.append(np.clip(raw_delta, -5.0, 10.0))
+            finite_delta = np.isfinite(raw_delta)
+            if np.any(finite_delta) and abs(float(np.nanmedian(raw_delta))) <= 15.0:
+                delta_clean = raw_delta.copy()
+                delta_clean[finite_delta] = np.clip(raw_delta[finite_delta], -5.0, 10.0)
+                channels.append(delta_clean)
         if "aux_power" in agg.columns and agg["aux_power"].notna().any():
-            channels.append(_fill_array(agg["aux_power"].to_numpy(), 0.0))
+            channels.append(_prep(agg["aux_power"], 0.0))
         return np.vstack(channels).astype(np.float32)
 
     def forecast(

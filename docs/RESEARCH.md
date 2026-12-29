@@ -120,3 +120,12 @@ Cheesestral is ready today for open source showcase and local benchmarking, roug
 3. **Operator identity and immutable audit trail**: Local user PIN login recording operator signoff on HACCP acknowledgments, append only hash chained audit records, locked LAN CORS origins, and automated daily SQLite backups.
 4. **Reproducible edge packaging**: Pinned dependency lockfile (including exact `timestral` commit hash), Docker image, `systemd` service unit with auto restart, and a cave setpoint configuration UI.
 5. **14 day shadow cave pilot**: Run alongside existing thermometers and paper clipboards inside a real 85% to 95% RH cellar to calibrate false positive rates on routine defrost cycles and wheel turning before enabling overnight alerts.
+
+## Round 7: Timestral Ops Integration
+
+Integrated the standalone Apache 2.0 extension library [`GabrielRw/timestral-ops`](https://github.com/GabrielRw/timestral-ops) as an optional dependency (`cheesestral[ops]`) based on verified local M4 CPU and A100 GPU comparisons documented in [TIMESTRAL_OPS_COMPARISON.md](TIMESTRAL_OPS_COMPARISON.md):
+
+1. **Native `NaN` preservation**: `aggregate_cave_telemetry` and `TimestralEngine._build_past_covariates` keep genuinely unobserved bins as `NaN` so `Timestral` builds faithful observation masks without treating linear interpolations as measured data.
+2. **Diagnostic outage gap imputation (`TimestralImputer`)**: Reuses the cached `TimestralForecaster` instance to reconstruct missing spans probabilistically (`P10`, `P50`, `P90`). Verified `36%` lower MAE versus linear interpolation on `cheese-factory-wip` (`0.4311 C` versus `0.6709 C`), `54%` lower on `hospital-ahu03` (`1.2567 C` versus `2.7159 C`), and tighter intervals on `hohenheim-cold-room` (`0.7064 C` versus `0.7222 C`). Kept strictly read only outside SQLite `telemetry` and ReportLab HACCP PDF exports.
+3. **Few shot operator event tagging (`TimestralClassifier`)**: Reuses the cached `TimestralModel` backbone with deterministic random 1D convolutions and exact SVD Leave One Out Ridge over a dedicated SQLite `event_labels` table. Verified `86.36%` balanced accuracy versus `72.73%` summary stats baseline on chronological Hohenheim door opening logs in `0.10` to `0.18 s` on CPU. Serves strictly as an advisory tagger alongside deterministic CUSUM detectors.
+4. **Excluded `BidirectionalTimestralLoRA`**: Small data A100 ETT benchmarks (`2.0380` to `3.0222` MAE) lost decisively to zero shot dual pass `TimestralImputer` (`0.8973` to `1.6827` MAE), so LoRA is deliberately excluded from production.

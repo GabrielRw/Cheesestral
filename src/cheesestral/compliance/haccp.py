@@ -15,10 +15,11 @@ from cheesestral.schemas import (
     AlertEvent,
     CaveConfig,
     ComplianceSummary,
+    LabeledEventWindow,
+    NotificationDeliveryRecord,
     RindAuditRecord,
     TelemetryPoint,
     WeatherCovariatePoint,
-    NotificationDeliveryRecord,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -152,6 +153,20 @@ CREATE TABLE IF NOT EXISTS notification_deliveries (
 
 CREATE INDEX IF NOT EXISTS idx_notification_deliveries_lookup
     ON notification_deliveries (alert_id, channel, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS event_labels (
+    id TEXT PRIMARY KEY,
+    cave_id TEXT NOT NULL,
+    label TEXT NOT NULL,
+    start_ts TEXT NOT NULL,
+    end_ts TEXT NOT NULL,
+    notes TEXT,
+    source TEXT NOT NULL DEFAULT 'operator',
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_event_labels_cave_time
+    ON event_labels (cave_id, start_ts DESC);
 """
 
 _CAVE_MIGRATIONS: list[tuple[str, str]] = [
@@ -1364,3 +1379,114 @@ def resolve_open_alerts(
                 (alert_id, note, resolved_iso),
             )
     return len(ids)
+
+
+def _row_to_event_label(row: sqlite3.Row) -> LabeledEventWindow:
+    return LabeledEventWindow(
+        id=str(row["id"]),
+        cave_id=str(row["cave_id"]),
+        label=str(row["label"]),
+        start_ts=_from_iso(str(row["start_ts"])),
+        end_ts=_from_iso(str(row["end_ts"])),
+        notes=row["notes"],
+        source=str(row["source"]),  # type: ignore[arg-type]
+        created_at=_from_iso(str(row["created_at"])),
+    )
+
+
+def save_event_label(
+    record: LabeledEventWindow,
+    db_path: Path | str | None = None,
+) -> LabeledEventWindow:
+    """Persist one operator or bootstrapped event label window in SQLite."""
+    resolved = init_db(db_path)
+    with _session(resolved) as conn:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO event_labels (
+                id, cave_id, label, start_ts, end_ts, notes, source, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                record.id,
+                record.cave_id,
+                record.label.strip(),
+                _to_iso(record.start_ts),
+                _to_iso(record.end_ts),
+                record.notes,
+                record.source,
+                _to_iso(record.created_at),
+            ),
+        )
+    return record
+
+
+def save_event_labels(
+    records: Sequence[LabeledEventWindow],
+    db_path: Path | str | None = None,
+) -> int:
+    """Persist a batch of labeled event windows cleanly in a single transaction."""
+    if not records:
+        return 0
+    resolved = init_db(db_path)
+    rows = [
+        (
+            r.id,
+            r.cave_id,
+            r.label.strip(),
+            _to_iso(r.start_ts),
+            _to_iso(r.end_ts),
+            r.notes,
+            r.source,
+            _to_iso(r.created_at),
+        )
+        for r in records
+    ]
+    with _session(resolved) as conn:
+        conn.executemany(
+            """
+            INSERT OR REPLACE INTO event_labels (
+                id, cave_id, label, start_ts, end_ts, notes, source, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            rows,
+        )
+    return len(rows)
+
+
+def list_event_labels(
+    cave_id: str,
+    db_path: Path | str | None = None,
+) -> list[LabeledEventWindow]:
+    """Return all labeled event windows for one site sorted newest first."""
+    resolved = init_db(db_path)
+    with _session(resolved) as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM event_labels
+            WHERE cave_id = ?
+            ORDER BY start_ts DESC, created_at DESC
+            """,
+            (cave_id,),
+        ).fetchall()
+    return [_row_to_event_label(row) for row in rows]
+
+
+def delete_event_label(
+    label_id: str,
+    cave_id: str | None = None,
+    db_path: Path | str | None = None,
+) -> bool:
+    """Delete a labeled event window by ID (optionally scoped to one site)."""
+    resolved = init_db(db_path)
+    with _session(resolved) as conn:
+        if cave_id is not None:
+            cur = conn.execute(
+                "DELETE FROM event_labels WHERE id = ? AND cave_id = ?",
+                (label_id, cave_id),
+            )
+        else:
+            cur = conn.execute("DELETE FROM event_labels WHERE id = ?", (label_id,))
+    return cur.rowcount > 0

@@ -5,7 +5,7 @@
 <p align="center">
   <a href="https://huggingface.co/collections/mistralai/timestral"><img src="https://img.shields.io/badge/Timestral-5M%20%C2%B7%2028M%20%C2%B7%20123M-FF7000" alt="Timestral models"></a>
   <a href="https://huggingface.co/mistralai/Pixtral-12B-2409"><img src="https://img.shields.io/badge/Pixtral-12B%20Addon-009966" alt="Pixtral 12B addon"></a>
-  <a href="tests/"><img src="https://img.shields.io/badge/Tests-42%20passing-2EA44F?logo=github" alt="Tests passing"></a>
+  <a href="tests/"><img src="https://img.shields.io/badge/Tests-47%20passing-2EA44F?logo=github" alt="Tests passing"></a>
   <img src="https://img.shields.io/badge/python-%3E%3D3.10-007EC6?logo=python&logoColor=white" alt="Python version">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-555555" alt="Apache 2.0 license"></a>
   <img src="https://img.shields.io/badge/runtime-Offline%20CPU-D97706" alt="Offline CPU runtime">
@@ -133,6 +133,15 @@ All 3 Timestral sizes (`5M`, `28M`, `123M`) are cached locally for offline CPU i
 
 Honest Round 6 takeaways: `Timestral-123M` + causal `5.0 h` defrost clock sets a new record on the real artisan cheese factory (`0.419 C` T MAE, `-48.0%` versus baseline) while `Timestral-28M` achieves the sharpest interval width (`0.835 C`) and best uncalibrated Hospital AHU03 T MAE (`1.425 C`, `-60.6%` versus baseline). `Horizon Conformal` hits `80.58%` temperature coverage on Hospital AHU03 (`0.58 pp` from the 80% target) and best RH MAE on Hohenheim (`2.926%`). `Local Ridge` residual stacking improved RH and dew point on Hohenheim but underperformed raw Timestral on temperature MAE under shifting conditions (`0.478 C` on Cheese Factory, `1.693 C` on AHU03), so it remains an ablation option rather than default. All Round 5 FPRs and lead times held (`0.0%` clean FPR on CT creep, compressor drift, conflict, and hygrometer drift; `+3.5 h` CT creep, `+4.0 h` hygrometer, `+11.5 h` condensation; `100%` real event recall across all 3 sites).
 
+## Timestral Ops Integration (Outage Imputation and Few Shot Event Tagging)
+
+Cheesestral integrates the standalone Apache 2.0 library [`GabrielRw/timestral-ops`](https://github.com/GabrielRw/timestral-ops) as an optional dependency (`pip install "cheesestral[ops]"`) reusing the exact already cached `Timestral-5M`, `Timestral-28M`, and `Timestral-123M` weights in memory. Full real site and A100 GPU benchmark details live in [docs/TIMESTRAL_OPS_COMPARISON.md](docs/TIMESTRAL_OPS_COMPARISON.md).
+
+1. **Native `NaN` mask preservation in `TimestralEngine`**: `aggregate_cave_telemetry` and `_build_past_covariates` now keep genuine missing interior bins as `NaN` rather than linearly interpolating them, so `Timestral` constructs accurate observation masks distinguishing sensor dropouts from flat real readings.
+2. **Diagnostic bidirectional outage imputation (`TimestralImputer`)**: On Cheesestral's three real datasets (`block_len=32`, Apple M4 CPU, zero training), zero shot bidirectional fusion cuts `Timestral-28M` MAE from `0.6709 C` (linear) to **`0.4311 C`** on `cheese-factory-wip` (`36%` lower, `80.2%` coverage), from `2.7159 C` to **`1.2567 C`** on `hospital-ahu03` (`54%` lower, `86.5%` coverage), and edges linear interpolation on `hohenheim-cold-room` (`0.7064 C` versus `0.7222 C`, width cut from `2.8263 C` to `1.7932 C`). **Strict HACCP guardrail**: imputed values are strictly diagnostic (`impute-gaps`, dashboard overlay) and never mutate raw SQLite `telemetry` rows or legal ReportLab HACCP PDF exports.
+3. **Few shot operator event tagging (`TimestralClassifier`)**: On Hohenheim's real multivariate door opening logs (`6` channels, strict chronological day split at `2024 09 06`), frozen `Timestral-5M` and `Timestral-28M` embeddings with exact closed form SVD Leave One Out Ridge hit **`86.36%`** balanced accuracy versus `72.73%` for standardized summary statistics (`+13.6` percentage points in `0.10` to `0.18 s` on CPU). Wired into SQLite `event_labels`, `classify-events`, and the dashboard as an advisory secondary tagger alongside deterministic CUSUM alarms.
+4. **Deliberate exclusion of `BidirectionalTimestralLoRA`**: Verified A100 GPU benchmarks across all 4 ETT datasets showed small data single pass bidirectional LoRA (`2.0380` / `2.3576` / `3.0222` MAE) underperformed zero shot dual pass `TimestralImputer` (`0.8973` / `1.1994` / `1.6827` MAE), so LoRA stays out of Cheesestral production.
+
 ## Quick Start
 
 Create a Python 3.12 virtual environment and install Cheesestral in editable mode:
@@ -156,12 +165,14 @@ uv pip install --python .venv/bin/python -e .
 .venv/bin/cheesestral collect --once
 .venv/bin/cheesestral watchdog --cave cheese-factory-wip --notify
 .venv/bin/cheesestral test-notify --cave cheese-factory-wip --dry-run
+.venv/bin/cheesestral impute-gaps --cave cheese-factory-wip --simulate-gap-steps 32
+.venv/bin/cheesestral classify-events --cave hohenheim-cold-room --bootstrap
 .venv/bin/cheesestral serve --host 127.0.0.1 --port 8420 --enable-collector
 ```
 
 ### Verify Installation
 
-Run the full automated test suite (42 unit, integration, edge operations, API, CLI, compliance isolation, and prose audit tests):
+Run the full automated test suite (47 unit, integration, ICL, edge operations, API, CLI, compliance isolation, and prose audit tests):
 
 ```bash
 .venv/bin/pytest -v

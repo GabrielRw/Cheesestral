@@ -31,6 +31,11 @@ from cheesestral.edge.notifier import AlertDispatcher
 from cheesestral.edge.watchdog import evaluate_site_heartbeats
 from cheesestral.forecasting.backtest import run_rolling_backtest
 from cheesestral.forecasting.detectors import run_all_detectors
+from cheesestral.forecasting.icl import (
+    bootstrap_site_event_labels,
+    classify_event_window,
+    reconstruct_outage_gaps,
+)
 from cheesestral.ingestion.datasets import (
     AHU03_EXTRACTED_CSV,
     AHU03_XLSX_NAME,
@@ -707,7 +712,94 @@ def build_parser() -> argparse.ArgumentParser:
     )
     tn.set_defaults(func=_cmd_test_notify)
 
+    imp = subparsers.add_parser(
+        "impute-gaps",
+        help="Run read only bidirectional outage imputation via optional timestral-ops.",
+    )
+    imp.add_argument("--cave", default=DEFAULT_CLI_CAVE, help="Target site identifier.")
+    imp.add_argument("--model", default=None, help="Optional Timestral model ID override.")
+    imp.add_argument("--min-gap-steps", type=int, default=2, help="Minimum consecutive missing steps.")
+    imp.add_argument(
+        "--simulate-gap-steps",
+        type=int,
+        default=None,
+        help="Optional centered interior gap length to simulate for diagnostic MAE comparison.",
+    )
+    imp.add_argument("--json", action="store_true", help="Print full report as JSON.")
+    imp.set_defaults(func=_cmd_impute_gaps)
+
+    clf = subparsers.add_parser(
+        "classify-events",
+        help="Classify the latest site window using frozen Timestral embeddings and exact LOO Ridge.",
+    )
+    clf.add_argument("--cave", default=DEFAULT_CLI_CAVE, help="Target site identifier.")
+    clf.add_argument("--model", default=None, help="Optional Timestral model ID override.")
+    clf.add_argument(
+        "--bootstrap",
+        action="store_true",
+        help="Seed event labels from real site action logs before classifying.",
+    )
+    clf.add_argument("--window-steps", type=int, default=32, help="Multivariate window step count.")
+    clf.add_argument("--json", action="store_true", help="Print full result as JSON.")
+    clf.set_defaults(func=_cmd_classify_events)
+
     return parser
+
+
+def _cmd_impute_gaps(args: argparse.Namespace) -> int:
+    app_state = AppState()
+    db_path = app_state.ensure_initialized()
+    cave = app_state.get_cave_or_raise(args.cave)
+    telemetry = haccp.get_telemetry(cave.cave_id, db_path=db_path)
+    weather = app_state.get_cave_weather(cave) if cave.has_matched_weather else None
+    report = reconstruct_outage_gaps(
+        cave=cave,
+        telemetry=telemetry,
+        weather=weather,
+        model_id=args.model,
+        min_gap_steps=args.min_gap_steps,
+        simulate_gap_steps=args.simulate_gap_steps,
+    )
+    if args.json:
+        print(json.dumps(report.model_dump(mode="json"), indent=2))
+    else:
+        print(f"Site: {report.cave_id} | Model: {report.model_used} | Gaps: {len(report.gaps)} | {report.inference_ms:.1f} ms")
+        for g in report.gaps:
+            mae_info = ""
+            if g.bidirectional_mae is not None and g.linear_mae is not None:
+                mae_info = f" | Bidir MAE: {g.bidirectional_mae:.4f} vs Linear: {g.linear_mae:.4f}"
+            print(f"  {g.metric}: {g.missing_steps} steps ({g.duration_minutes:.0f} min) [{g.strategy}] P90 risk={g.excursion_risk_p90}{mae_info}")
+        print(f"Notice: {report.haccp_notice}")
+    return 0
+
+
+def _cmd_classify_events(args: argparse.Namespace) -> int:
+    app_state = AppState()
+    db_path = app_state.ensure_initialized()
+    cave = app_state.get_cave_or_raise(args.cave)
+    telemetry = haccp.get_telemetry(cave.cave_id, db_path=db_path)
+    if args.bootstrap:
+        seeded = bootstrap_site_event_labels(cave, telemetry)
+        haccp.save_event_labels(seeded, db_path=db_path)
+    labels = haccp.list_event_labels(cave.cave_id, db_path=db_path)
+    result = classify_event_window(
+        cave=cave,
+        telemetry=telemetry,
+        labeled_windows=labels,
+        model_id=args.model,
+        window_steps=args.window_steps,
+    )
+    if args.json:
+        print(json.dumps(result.model_dump(mode="json"), indent=2))
+    else:
+        print(
+            f"Site: {result.cave_id} | Predicted: {result.predicted_label} "
+            f"({result.confidence * 100:.1f}%) | LOO Acc: {result.loo_accuracy * 100:.1f}% "
+            f"| Mode: {result.selected_mode} | {result.inference_ms:.1f} ms"
+        )
+        print(f"Probabilities: {json.dumps(result.probabilities)}")
+        print(f"Note: {result.advisory_note}")
+    return 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:

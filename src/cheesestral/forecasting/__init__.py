@@ -10,6 +10,13 @@ from cheesestral.forecasting.detectors import (
     detect_threshold_excursions,
     run_all_detectors,
 )
+from cheesestral.forecasting.icl import (
+    bootstrap_site_event_labels,
+    classify_event_window,
+    get_timestral_icl_version,
+    is_timestral_icl_available,
+    reconstruct_outage_gaps,
+)
 from cheesestral.forecasting.psychrometrics import (
     absolute_humidity_gm3,
     causal_ema_lag,
@@ -37,8 +44,10 @@ __all__ = [
     "TimestralEngine",
     "absolute_humidity_gm3",
     "aggregate_cave_telemetry",
+    "bootstrap_site_event_labels",
     "build_ridge_features",
     "causal_ema_lag",
+    "classify_event_window",
     "conformal_calibrate_quantiles",
     "detect_causal_equipment_cycle",
     "detect_compressor_current_anomaly",
@@ -51,8 +60,11 @@ __all__ = [
     "estimate_wall_temp_c",
     "forecast_cave",
     "get_shared_engine",
+    "get_timestral_icl_version",
     "horizon_conformal_calibrate_quantiles",
     "is_timestral_available",
+    "is_timestral_icl_available",
+    "reconstruct_outage_gaps",
     "run_all_detectors",
     "run_rolling_backtest",
     "vapor_pressure_deficit_kpa",

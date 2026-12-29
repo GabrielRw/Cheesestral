@@ -1454,10 +1454,192 @@
     }
   }
 
+  function renderImputationChart(container, report) {
+    const oldSvg = container.querySelector("svg");
+    if (oldSvg) oldSvg.remove();
+    const emptyEl = container.querySelector(".chart-empty");
+
+    if (!report || !Array.isArray(report.timestamps) || report.timestamps.length === 0) {
+      if (emptyEl) {
+        emptyEl.hidden = false;
+        emptyEl.textContent = "No imputation report loaded yet.";
+      }
+      return;
+    }
+
+    const tempGaps = (report.gaps || []).filter((g) => g.metric === "temperature_c");
+    if (tempGaps.length === 0) {
+      if (emptyEl) {
+        emptyEl.hidden = false;
+        emptyEl.textContent = "No contiguous temperature dropouts detected in the current window.";
+      }
+      return;
+    }
+
+    if (emptyEl) emptyEl.hidden = true;
+    const gap = tempGaps[0];
+    const allTs = report.timestamps;
+    const obs = report.observed_temp_c || [];
+    const gapStartMs = Date.parse(gap.start_ts);
+    const gapEndMs = Date.parse(gap.end_ts);
+
+    // Zoom around the first reconstructed gap with generous observed context on both sides
+    const marginSteps = Math.max(28, Math.round(gap.missing_steps * 1.5));
+    let startIdx = 0;
+    let endIdx = allTs.length - 1;
+    for (let i = 0; i < allTs.length; i++) {
+      const tMs = Date.parse(allTs[i]);
+      if (tMs >= gapStartMs) {
+        startIdx = Math.max(0, i - marginSteps);
+        break;
+      }
+    }
+    for (let i = allTs.length - 1; i >= 0; i--) {
+      const tMs = Date.parse(allTs[i]);
+      if (tMs <= gapEndMs) {
+        endIdx = Math.min(allTs.length - 1, i + marginSteps);
+        break;
+      }
+    }
+
+    const viewPts = [];
+    for (let i = startIdx; i <= endIdx; i++) {
+      const tMs = Date.parse(allTs[i]);
+      if (Number.isNaN(tMs)) continue;
+      viewPts.push({ tMs, obs: num(obs[i]) });
+    }
+    const gPts = [];
+    for (let i = 0; i < (gap.timestamps || []).length; i++) {
+      const tMs = Date.parse(gap.timestamps[i]);
+      if (Number.isNaN(tMs)) continue;
+      gPts.push({
+        tMs,
+        p10: num(gap.p10[i]),
+        p50: num(gap.p50[i]),
+        p90: num(gap.p90[i]),
+        lin: num(gap.linear_p50[i]),
+        gt: Array.isArray(gap.ground_truth) ? num(gap.ground_truth[i]) : null,
+      });
+    }
+
+    const minT = viewPts.length ? viewPts[0].tMs : gapStartMs;
+    const maxT = viewPts.length ? viewPts[viewPts.length - 1].tMs : gapEndMs;
+    const spanT = Math.max(maxT - minT, 1);
+
+    const yVals = [];
+    viewPts.forEach((p) => { if (p.obs !== null) yVals.push(p.obs); });
+    gPts.forEach((p) => {
+      if (p.p10 !== null) yVals.push(p.p10);
+      if (p.p90 !== null) yVals.push(p.p90);
+      if (p.lin !== null) yVals.push(p.lin);
+      if (p.gt !== null) yVals.push(p.gt);
+    });
+    if (yVals.length === 0) yVals.push(0, 1);
+    let yMin = Math.min(...yVals);
+    let yMax = Math.max(...yVals);
+    const pad = Math.max((yMax - yMin) * 0.14, 0.5);
+    yMin -= pad;
+    yMax += pad;
+    const ySpan = Math.max(yMax - yMin, 1e-6);
+
+    const width = 680;
+    const height = 270;
+    const margin = { top: 24, right: 18, bottom: 34, left: 48 };
+    const plotW = width - margin.left - margin.right;
+    const plotH = height - margin.top - margin.bottom;
+    const xOf = (tMs) => margin.left + ((tMs - minT) / spanT) * plotW;
+    const yOf = (val) => margin.top + plotH - ((val - yMin) / ySpan) * plotH;
+
+    const svg = el("svg", {
+      viewBox: "0 0 " + width + " " + height,
+      role: "img",
+      "aria-label": "Bidirectional Timestral outage imputation chart",
+    });
+
+    for (let i = 0; i <= 4; i++) {
+      const v = yMin + (i / 4) * ySpan;
+      const y = yOf(v);
+      el("line", { x1: margin.left, x2: margin.left + plotW, y1: y, y2: y, stroke: "#E6E1D6", "stroke-width": 1 }, svg);
+      const t = el("text", { x: margin.left - 7, y: y + 4, "text-anchor": "end", fill: "#4D4942", "font-family": "ui-monospace, SF Mono, Menlo, monospace", "font-size": "10" }, svg);
+      t.textContent = v.toFixed(1);
+    }
+
+    // Shaded missing window backdrop
+    const gx1 = xOf(gapStartMs);
+    const gx2 = Math.max(gx1 + 2, xOf(gapEndMs));
+    el("rect", { x: gx1, y: margin.top, width: gx2 - gx1, height: plotH, fill: "#FFF4E5" }, svg);
+    el("line", { x1: gx1, x2: gx1, y1: margin.top, y2: margin.top + plotH, stroke: "#FF7000", "stroke-width": 1, "stroke-dasharray": "3,3" }, svg);
+    el("line", { x1: gx2, x2: gx2, y1: margin.top, y2: margin.top + plotH, stroke: "#FF7000", "stroke-width": 1, "stroke-dasharray": "3,3" }, svg);
+
+    const gLbl = el("text", { x: (gx1 + gx2) / 2, y: margin.top + 12, "text-anchor": "middle", fill: "#A84A00", "font-family": "ui-monospace, SF Mono, Menlo, monospace", "font-size": "9", "font-weight": "700" }, svg);
+    gLbl.textContent = report.simulated_gap ? "SIMULATED OUTAGE" : "SENSOR DROPOUT";
+
+    el("rect", { x: margin.left, y: margin.top, width: plotW, height: plotH, fill: "none", stroke: "#141414", "stroke-width": 1 }, svg);
+
+    // Observed segments split across NaN gaps
+    let seg = [];
+    const flushSeg = () => {
+      if (seg.length > 1) {
+        const d = seg.map((p, i) => (i === 0 ? "M" : "L") + xOf(p.tMs).toFixed(1) + "," + yOf(p.obs).toFixed(1)).join(" ");
+        el("path", { d, fill: "none", stroke: "#141414", "stroke-width": 1.8 }, svg);
+      }
+      seg = [];
+    };
+    viewPts.forEach((p) => {
+      if (p.obs !== null) seg.push(p);
+      else flushSeg();
+    });
+    flushSeg();
+
+    // P10 to P90 bidirectional fan
+    if (gPts.length > 1) {
+      const upper = gPts.map((p) => xOf(p.tMs).toFixed(1) + "," + yOf(p.p90).toFixed(1));
+      const lower = gPts.slice().reverse().map((p) => xOf(p.tMs).toFixed(1) + "," + yOf(p.p10).toFixed(1));
+      el("polygon", {
+        points: upper.concat(lower).join(" "),
+        fill: "#FFA800",
+        "fill-opacity": "0.32",
+        stroke: "#FF7000",
+        "stroke-width": 1,
+      }, svg);
+
+      const linD = gPts.map((p, i) => (i === 0 ? "M" : "L") + xOf(p.tMs).toFixed(1) + "," + yOf(p.lin).toFixed(1)).join(" ");
+      el("path", { d: linD, fill: "none", stroke: "#64748B", "stroke-width": 1.7, "stroke-dasharray": "5,4" }, svg);
+
+      const gtPts = gPts.filter((p) => p.gt !== null);
+      if (gtPts.length > 1) {
+        const gtD = gtPts.map((p, i) => (i === 0 ? "M" : "L") + xOf(p.tMs).toFixed(1) + "," + yOf(p.gt).toFixed(1)).join(" ");
+        el("path", { d: gtD, fill: "none", stroke: "#1D4ED8", "stroke-width": 1.8, "stroke-dasharray": "2,2" }, svg);
+      }
+
+      const p50D = gPts.map((p, i) => (i === 0 ? "M" : "L") + xOf(p.tMs).toFixed(1) + "," + yOf(p.p50).toFixed(1)).join(" ");
+      el("path", { d: p50D, fill: "none", stroke: "#E10500", "stroke-width": 2.2 }, svg);
+    }
+
+    const title = el("text", { x: margin.left, y: 14, fill: "#141414", "font-family": "ui-monospace, SF Mono, Menlo, monospace", "font-size": "10", "font-weight": "700" }, svg);
+    title.textContent = "BLACK: MEASURED | RED: BIDIRECTIONAL P50 | ORANGE: P10 TO P90 | GRAY: LINEAR" + (report.simulated_gap ? " | BLUE: TRUTH" : "");
+
+    for (let i = 0; i <= 4; i++) {
+      const tk = minT + (i / 4) * spanT;
+      const lbl = el("text", {
+        x: xOf(tk),
+        y: margin.top + plotH + 20,
+        "text-anchor": i === 0 ? "start" : i === 4 ? "end" : "middle",
+        fill: "#4D4942",
+        "font-family": "ui-monospace, SF Mono, Menlo, monospace",
+        "font-size": "10",
+      }, svg);
+      lbl.textContent = formatTickTime(new Date(tk).toISOString(), spanT);
+    }
+
+    container.appendChild(svg);
+  }
+
   window.CheesestralCharts = {
     renderForecastChart,
     renderBacktestBarChart,
     renderBacktestExplorer,
+    renderImputationChart,
     getTraceMetricSeries,
   };
 })();

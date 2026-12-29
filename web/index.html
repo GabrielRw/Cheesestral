@@ -512,6 +512,94 @@
         <div id="rind-history-list" class="rind-history-list"></div>
       </div>
     </section>
+
+    <section class="panel" aria-labelledby="icl-heading">
+      <div class="panel-header">
+        <div>
+          <h2 id="icl-heading" class="panel-title">Timestral Ops Outage Imputation and Event Tagger</h2>
+          <p class="panel-subtitle">Optional read only bidirectional dropout reconstruction and closed form few shot operator event tagging using cached Mistral weights.</p>
+        </div>
+        <span class="panel-meta-tag" id="icl-status-tag">Checking Timestral Ops status</span>
+      </div>
+
+      <div class="edge-grid">
+        <div class="edge-col">
+          <div class="edge-col-header">
+            <h3 class="subpanel-title">Probabilistic Outage Reconstruction</h3>
+            <div class="panel-actions">
+              <button id="icl-scan-btn" type="button" class="btn btn-secondary btn-compact">Scan Real Dropouts</button>
+              <button id="icl-demo-btn" type="button" class="btn btn-accent btn-compact">Preview 8h Outage Demo</button>
+            </div>
+          </div>
+
+          <div class="disclaimer-box">Diagnostic only. Raw SQLite telemetry and legal HACCP PDF exports always keep real sensor gaps untouched.</div>
+
+          <div id="icl-imputation-summary" class="bt-summary-strip" hidden></div>
+
+          <div class="chart-wrapper icl-chart-wrap" id="icl-imputation-chart">
+            <div class="chart-empty" id="icl-imputation-empty">Run Scan Real Dropouts or Preview 8h Outage Demo to compare bidirectional Timestral imputation against linear interpolation.</div>
+          </div>
+          <div id="icl-imputation-status" class="inline-status" aria-live="polite"></div>
+        </div>
+
+        <div class="edge-col">
+          <div class="edge-col-header">
+            <h3 class="subpanel-title">Few Shot Operator Event Tagger</h3>
+            <div class="panel-actions">
+              <button id="icl-bootstrap-btn" type="button" class="btn btn-secondary btn-compact">Seed Real Site Events</button>
+              <button id="icl-classify-btn" type="button" class="btn btn-accent btn-compact">Classify Latest Window</button>
+            </div>
+          </div>
+
+          <form id="icl-label-form" class="edge-push-box">
+            <div class="mini-heading">Tag Latest 32 Step Window</div>
+            <div class="push-form-grid">
+              <label class="field" for="icl-label-select">
+                <span class="field-label">Event Label</span>
+                <select id="icl-label-select" class="swiss-select">
+                  <option value="door_open">Door Open</option>
+                  <option value="normal_defrost">Normal Defrost</option>
+                  <option value="wheel_turning">Wheel Turning</option>
+                  <option value="washdown">Washdown</option>
+                  <option value="batch_loading">Batch Loading</option>
+                  <option value="equipment_fault">Equipment Fault</option>
+                  <option value="steady_normal">Steady Normal</option>
+                </select>
+              </label>
+              <label class="field field-grow" for="icl-label-notes">
+                <span class="field-label">Notes</span>
+                <input id="icl-label-notes" type="text" class="swiss-input" placeholder="Optional operator note">
+              </label>
+              <div class="push-btn-wrap">
+                <button id="icl-save-label-btn" type="submit" class="btn btn-secondary">Tag Latest Window</button>
+              </div>
+            </div>
+            <div id="icl-tagger-status" class="inline-status" aria-live="polite"></div>
+          </form>
+
+          <div id="icl-classify-result" class="icl-classify-card" hidden></div>
+
+          <div class="edge-block">
+            <div class="mini-heading">Saved Event Labels</div>
+            <div class="table-scroll delivery-table-scroll">
+              <table class="swiss-table">
+                <thead>
+                  <tr>
+                    <th>Label</th>
+                    <th>Window</th>
+                    <th>Source</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody id="icl-labels-body">
+                  <tr><td colspan="4" class="mono">No labeled windows stored yet.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
   </main>
 
   <footer class="footer">

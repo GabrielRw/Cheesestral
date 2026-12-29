@@ -284,3 +284,80 @@ class ProbeHeartbeat(BaseModel):
     last_seen_at: datetime | None = None
     age_minutes: float | None = None
     status: Literal["online", "stale", "offline"]
+
+
+class OutageGapSpan(BaseModel):
+    """Probabilistic reconstruction of one contiguous missing telemetry span."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    metric: Literal["temperature_c", "humidity_rh"]
+    start_ts: datetime
+    end_ts: datetime
+    duration_minutes: float
+    missing_steps: int
+    strategy: Literal["bidirectional", "forward", "backward", "fallback"]
+    timestamps: list[datetime]
+    p10: list[float]
+    p50: list[float]
+    p90: list[float]
+    linear_p50: list[float]
+    excursion_risk_p90: bool
+    min_p10_value: float
+    max_p90_value: float
+    ground_truth: list[float] | None = None
+    bidirectional_mae: float | None = None
+    linear_mae: float | None = None
+
+
+class OutageImputationReport(BaseModel):
+    """Read only diagnostic imputation report kept separate from legal HACCP logs."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    cave_id: str
+    model_used: str
+    direction: Literal["bidirectional", "forward", "backward"] = "bidirectional"
+    step_minutes: int
+    inference_ms: float
+    simulated_gap: bool = False
+    haccp_notice: str
+    timestamps: list[datetime]
+    observed_temp_c: list[float | None]
+    observed_rh_pct: list[float | None]
+    gaps: list[OutageGapSpan] = Field(default_factory=list)
+
+
+class LabeledEventWindow(BaseModel):
+    """Operator or dataset bootstrapped labeled time window for event tagging."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    cave_id: str
+    label: str
+    start_ts: datetime
+    end_ts: datetime
+    notes: str | None = None
+    source: Literal["operator", "dataset_bootstrap"] = "operator"
+    created_at: datetime
+
+
+class EventClassificationResult(BaseModel):
+    """Closed form few shot classification output using frozen Timestral embeddings."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    cave_id: str
+    window_start: datetime
+    window_end: datetime
+    predicted_label: str
+    confidence: float
+    probabilities: dict[str, float]
+    selected_mode: str
+    loo_accuracy: float
+    n_training_windows: int
+    classes: list[str]
+    model_used: str
+    inference_ms: float
+    advisory_note: str
