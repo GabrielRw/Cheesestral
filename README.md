@@ -1,15 +1,9 @@
 <p align="center">
-  <img src="assets/cheesestral_mascot.png" alt="Cheesestral beret cat mascot holding a sunrise cheese wedge" width="240">
+  <img src="assets/social_preview.png" alt="Cheesestral overview banner" width="840">
 </p>
-
-<h1 align="center">Cheesestral</h1>
 
 <p align="center">
   Local first cheese cave and cold storage intelligence engine powered by <strong>Mistral Timestral</strong> (zero shot probabilistic time series forecasting) with an optional <strong>Pixtral 12B</strong> visual rind and aging log addon.
-</p>
-
-<p align="center">
-  <img src="assets/social_preview.png" alt="Cheesestral overview banner" width="760">
 </p>
 
 Every core workflow executes offline on commodity CPU hardware inside rural creamery cellars with zero external CDN dependencies and zero required cloud accounts. Full project research, dataset surveys, and scientific iteration history live in [docs/RESEARCH.md](docs/RESEARCH.md).
