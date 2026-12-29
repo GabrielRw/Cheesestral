@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cheesestral"
-version = "0.1.0"
+version = "0.1.1"
 description = "Local first cheese cave microclimate forecasting and HACCP compliance companion powered by Timestral"
 readme = "README.md"
 license = "Apache-2.0"

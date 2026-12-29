@@ -4,12 +4,77 @@
 
   const SVG_NS = "http://www.w3.org/2000/svg";
 
+  const LIGHT_COLOR_MAP = {
+    "#141414": "#18181B",
+    "#4D4942": "#52525B",
+    "#E6E1D6": "#E6E4DD",
+    "#F0ECE3": "#EFECE6",
+    "#ECF5EE": "#ECFDF3",
+    "#2E6B42": "#15803D",
+    "#1F6B3B": "#15803D",
+    "#205493": "#2563EB",
+    "#1D4ED8": "#2563EB",
+    "#93C5FD": "#93C5FD",
+    "#6D28D9": "#7C3AED",
+    "#C4B5FD": "#C4B5FD",
+    "#64748B": "#71717A",
+    "#CBD5E1": "#CBD5E1",
+    "#FF4200": "#FA500F",
+    "#FF7000": "#FA500F",
+    "#FFA800": "#FFAF01",
+    "#FFD800": "#FFD800",
+    "#E10500": "#DC2626",
+    "#B30400": "#C4001D",
+    "#A84A00": "#B45309",
+    "#FFF4E5": "#FFF8E0",
+  };
+
+  const DARK_COLOR_MAP = {
+    "#141414": "#F4F4F5",
+    "#4D4942": "#A1A1AA",
+    "#E6E1D6": "#2E2E33",
+    "#F0ECE3": "#26262A",
+    "#ECF5EE": "#162A1D",
+    "#2E6B42": "#4ADE80",
+    "#1F6B3B": "#4ADE80",
+    "#205493": "#60A5FA",
+    "#1D4ED8": "#60A5FA",
+    "#93C5FD": "#3B82F6",
+    "#6D28D9": "#A78BFA",
+    "#C4B5FD": "#7C3AED",
+    "#64748B": "#A1A1AA",
+    "#CBD5E1": "#52525B",
+    "#FF4200": "#FA500F",
+    "#FF7000": "#FF8204",
+    "#FFA800": "#FFAF01",
+    "#FFD800": "#FFD800",
+    "#E10500": "#FCA5A5",
+    "#B30400": "#FF9E75",
+    "#A84A00": "#FBBF24",
+    "#FFF4E5": "#2A2212",
+  };
+
+  function isDarkTheme() {
+    return document.documentElement.getAttribute("data-theme") === "dark";
+  }
+
+  function mapThemeColor(val) {
+    if (typeof val !== "string" || !val.startsWith("#")) return val;
+    const key = val.toUpperCase();
+    const map = isDarkTheme() ? DARK_COLOR_MAP : LIGHT_COLOR_MAP;
+    return map[key] || val;
+  }
+
   function el(tag, attrs, parent) {
     const node = document.createElementNS(SVG_NS, tag);
     if (attrs) {
       for (const key of Object.keys(attrs)) {
         if (attrs[key] !== undefined && attrs[key] !== null) {
-          node.setAttribute(key, String(attrs[key]));
+          let val = String(attrs[key]);
+          if (key === "fill" || key === "stroke") {
+            val = mapThemeColor(val);
+          }
+          node.setAttribute(key, val);
         }
       }
     }

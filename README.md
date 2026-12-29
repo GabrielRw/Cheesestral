@@ -6,8 +6,8 @@
   <a href="https://huggingface.co/collections/mistralai/timestral"><img src="https://img.shields.io/badge/Timestral-5M%20%C2%B7%2028M%20%C2%B7%20123M-FF7000" alt="Timestral models"></a>
   <a href="https://github.com/GabrielRw/timestral-ops"><img src="https://img.shields.io/badge/timestral--ops-Imputation%20%C2%B7%20Tagging-0082E6" alt="timestral-ops extension"></a>
   <a href="https://huggingface.co/mistralai/Pixtral-12B-2409"><img src="https://img.shields.io/badge/Pixtral-12B%20Addon-009966" alt="Pixtral 12B addon"></a>
-  <a href="https://github.com/GabrielRw/Cheesestral/releases/tag/v0.1.0"><img src="https://img.shields.io/badge/release-v0.1.0-0969DA" alt="Release v0.1.0"></a>
-  <a href="tests/"><img src="https://img.shields.io/badge/Tests-47%20passing-2EA44F?logo=github" alt="Tests passing"></a>
+  <a href="https://github.com/GabrielRw/Cheesestral/releases/tag/v0.1.1"><img src="https://img.shields.io/badge/release-v0.1.1-0969DA" alt="Release v0.1.1"></a>
+  <a href="tests/"><img src="https://img.shields.io/badge/Tests-51%20passing-2EA44F?logo=github" alt="Tests passing"></a>
   <img src="https://img.shields.io/badge/python-%3E%3D3.10-007EC6?logo=python&logoColor=white" alt="Python version">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-555555" alt="Apache 2.0 license"></a>
   <img src="https://img.shields.io/badge/runtime-Offline%20CPU-D97706" alt="Offline CPU runtime">
@@ -18,6 +18,22 @@
 </p>
 
 Every core workflow executes offline on commodity CPU hardware inside rural creamery cellars with zero external CDN dependencies and zero required cloud accounts. Full project research, dataset surveys, and scientific iteration history live in [docs/RESEARCH.md](docs/RESEARCH.md).
+
+## Dashboard Preview
+
+All three screenshots below were captured locally from the offline 4 tab dashboard running on `Hohenheim Cold Storage Room` (zero CDNs, zero cloud calls).
+
+**Monitor:** Live cave KPIs, multi sensor overview, and 24 hour probabilistic `Timestral-28M` forecast with P10 to P90 bands and matched outdoor weather covariates (`226 ms` on CPU).
+
+![Cheesestral Monitor tab with KPI cards and 24 hour probabilistic temperature forecast](assets/dashboard_monitor.png)
+
+**Backtest:** Rolling origin validation (`W1`) comparing actual measured temperature against `Timestral-28M` P50, P10 to P90 uncertainty fan, statistical baseline, out of band misses, and signed residual errors.
+
+![Cheesestral Backtest tab showing Window W1 actual versus forecast curve and residual profile](assets/dashboard_backtest.png)
+
+**Timestral Ops:** Optional zero shot bidirectional outage reconstruction alongside closed form few shot event tagging (`LOO Acc: 100.0%` on the loaded site labels), keeping raw SQLite telemetry and HACCP PDFs untouched.
+
+![Cheesestral Timestral Ops tab showing simulated outage reconstruction and event tagger](assets/dashboard_timestral_ops.png)
 
 ## Models and Extensions Used
 
@@ -38,10 +54,10 @@ Model icons sourced from official Mistral AI brand assets (`https://mistral.ai/f
 
 Cheesestral separates its deterministic local CPU core from the optional multimodal visual inspection layer.
 
-1. Local CPU forecasting core (`mistralai/Timestral-28M` default, `mistralai/Timestral-5M` lightweight, `mistralai/Timestral-123M` high accuracy): ingests raw unscaled telemetry from three independent real world datasets (an artisan cheese factory WIP cold room, the Hohenheim cold storage room, and a hospital air handling unit), plus Govee CSV, Inkbird CSV, Zenodo semicolon CSV, or generic CSV and JSON exports. Runs offline (`local_files_only=True`) with up to 1,024 step context windows (`672` step rolling backtest context), cyclical calendar `known_covariates` (`sin/cos` hour of day plus day of week and workday indicators on real wall clock sites), causal auto detected equipment cycles (`detect_causal_equipment_cycle`, recovering the 5.0 h defrost clock with zero future peeking), winsorized auxiliary `past_covariates` (`DP_temp` and `DP_current` on the cheese factory, door zone probes `SENSOR01` and `SENSOR02` on Hohenheim, and `Hot_Valve2` plus `Frost2` coil sensor on Hospital AHU03), and multi scale ensembling (`123M + 28M + 5M`).
+1. Local CPU forecasting core (`mistralai/Timestral-28M` default, `mistralai/Timestral-5M` lightweight, `mistralai/Timestral-123M` high accuracy): ingests raw unscaled telemetry from three independent real world datasets (an artisan cheese factory WIP cold room, the Hohenheim cold storage room, and a hospital air handling unit), plus Govee CSV, Inkbird CSV, Zenodo semicolon CSV, French dairy logger exports (Testo, JRI, ELPRO, Carel style `Windows 1252`, decimal commas, metadata preambles, French headers, temperature only logs), pure Python Excel `.xlsx`, and generic CSV or JSON exports. Runs offline (`local_files_only=True`) with up to 1,024 step context windows (`672` step rolling backtest context), cyclical calendar `known_covariates` (`sin/cos` hour of day plus day of week and workday indicators on real wall clock sites), causal auto detected equipment cycles (`detect_causal_equipment_cycle`, recovering the 5.0 h defrost clock with zero future peeking), winsorized auxiliary `past_covariates` (`DP_temp` and `DP_current` on the cheese factory, door zone probes `SENSOR01` and `SENSOR02` on Hohenheim, and `Hot_Valve2` plus `Frost2` coil sensor on Hospital AHU03), and multi scale ensembling (`123M + 28M + 5M`).
 2. Causal split conformal quantile calibration: supports both global and horizon stratified (`near 0..8`, `mid 8..24`, `far 24..`) online calibration of `[P10, P90]` intervals using strictly past nonconformity residuals (`s_i = max(q10_i - y_i, y_i - q90_i)`) with zero future leakage while preserving physical ordering (`dew_point <= temperature`, `RH` in `[0, 100]`, monotonic quantiles). Also benchmarks an optional `LocalRidgeResidualCorrector` ablation.
 3. Early warning CUSUM anomaly detectors: combines a 2 hour rolling median smoother, causal 24 hour lagged diurnal residuals, positive one sided CUSUM, and 18 hour local slope with 96 hour trend confirmation on `compressor_drift`; commissioning offset removal (earliest 35% baseline) plus two sided CUSUM on `hygrometer_drift`; fast 5 hour anti phase hunting detection on `cooling_humidifier_conflict`; and causal lagged wall thermal modeling (`wall_thermal_factor`, `wall_thermal_lag_hours`) on `condensation_risk`.
-4. Backtest Visual Explorer: renders interactive dual panel offline SVG curves right inside the dashboard, supporting both All Windows Overview (stitched rolling curves plus grouped per window MAE bars with coverage labels) and Single Window inspection (`W1..WN` context line, origin divider, ground truth actual curve, P10 to P90 sunrise fan, Timestral 28M P50, optional Timestral 5M P50, optional Statistical Baseline P50, Out of Band Miss diamonds, and signed residual error profile bars).
+4. Focused 4 tab local dashboard and Backtest Visual Explorer: built offline with Mistral UI Kit design tokens (`Monitor`, `Backtest`, `Timestral Ops`, and `Hardware and Edge`) in Light and Dark mode with zero CDNs; optional Pixtral Rind Log remains available via CLI and API while omitted from the default demo interface. Renders interactive dual panel offline SVG curves supporting both All Windows Overview (stitched rolling curves plus grouped per window MAE bars with coverage labels) and Single Window inspection (`W1..WN` context line, origin divider, ground truth actual curve, P10 to P90 sunrise fan, Timestral 28M P50, optional Timestral 5M P50, optional Statistical Baseline P50, Out of Band Miss diamonds, and signed residual error profile bars).
 5. Compliance isolation and storage: persists telemetry (including nullable `humidity_rh`, `compressor_amps`, `aux_temp_c`, and `aux_power`), alerts, and notification delivery logs in local SQLite (`data/cheesestral.db`) with cached DDL initialization, indexed KPI aggregation queries, stateful open incident deduplication (`occurrence_count`, `last_seen_at`), and strict exclusion of simulated preview alerts from both SQLite and ReportLab HACCP PDF exports.
 6. Live edge collector and stale watchdog (`src/cheesestral/edge/`): combines `ModbusTcpReader` (pure Python socket MBAP plus FC03 and FC04 register polling), `WatchedFolderCollector` (CSV and JSON drop folder archiving to `processed/` or `failed/`), HTTP push ingestion (`POST /api/caves/{cave_id}/telemetry/push`), and an optional MQTT subscriber adapter (`MqttSubscriberAdapter`). `evaluate_site_heartbeats` emits `sensor_offline` and critical `gateway_offline` alerts when feeds stall and auto resolves them when fresh readings arrive.
 7. Upstream CT clamp compressor current diagnostics: reads real measured `compressor_amps` from `WIP_current` on `cheese-factory-wip` (`rated_compressor_amps=16.0`) inside `detect_compressor_current_anomaly`, catching dead compressors (`0.0 A` with rising temperature), locked rotor overcurrent, and sustained amperage creep (`+3.5 h` verified pre breach lead time and `0.0%` clean FPR across both 4 and 8 rolling windows).
@@ -143,7 +159,7 @@ Cheesestral integrates the standalone Apache 2.0 library [`GabrielRw/timestral-o
 
 1. **Native `NaN` mask preservation in `TimestralEngine`**: `aggregate_cave_telemetry` and `_build_past_covariates` now keep genuine missing interior bins as `NaN` rather than linearly interpolating them, so `Timestral` constructs accurate observation masks distinguishing sensor dropouts from flat real readings.
 2. **Diagnostic bidirectional outage imputation (`TimestralImputer`)**: On Cheesestral's three real datasets (`block_len=32`, Apple M4 CPU, zero training), zero shot bidirectional fusion cuts `Timestral-28M` MAE from `0.6709 C` (linear) to **`0.4311 C`** on `cheese-factory-wip` (`36%` lower, `80.2%` coverage), from `2.7159 C` to **`1.2567 C`** on `hospital-ahu03` (`54%` lower, `86.5%` coverage), and edges linear interpolation on `hohenheim-cold-room` (`0.7064 C` versus `0.7222 C`, width cut from `2.8263 C` to `1.7932 C`). **Strict HACCP guardrail**: imputed values are strictly diagnostic (`impute-gaps`, dashboard overlay) and never mutate raw SQLite `telemetry` rows or legal ReportLab HACCP PDF exports.
-3. **Few shot operator event tagging (`TimestralClassifier`)**: On Hohenheim's real multivariate door opening logs (`6` channels, strict chronological day split at `2024 09 06`), frozen `Timestral-5M` and `Timestral-28M` embeddings with exact closed form SVD Leave One Out Ridge hit **`86.36%`** balanced accuracy versus `72.73%` for standardized summary statistics (`+13.6` percentage points in `0.10` to `0.18 s` on CPU). Wired into SQLite `event_labels`, `classify-events`, and the dashboard as an advisory secondary tagger alongside deterministic CUSUM alarms.
+3. **Few shot operator event tagging (`TimestralClassifier`)**: On Hohenheim's real multivariate door opening logs (`6` channels, strict chronological unseen test days split at `2024 09 06`, `4` days train and `4` days test), `timestral-ops` v0.2 dual causal dense encoding with 4 shift patching (`shifts=(0, 8, 16, 24)`) and exact closed form SVD Leave One Out Ridge hits **`97.73%`** balanced accuracy (`Timestral-28M` v0.2 pure in `7.08 s` and `timestral-ops-5M` v0.2 hybrid in `3.54 s`; `Timestral-5M` v0.2 pure hits **`95.45%`** in `2.56 s`) versus `86.36%` in v0.1 and `72.73%` for standardized summary statistics (`+25.0` percentage points over baseline). Wired into SQLite `event_labels`, `classify-events`, and the dashboard as an advisory secondary tagger alongside deterministic CUSUM alarms.
 4. **Deliberate exclusion of `BidirectionalTimestralLoRA`**: Verified A100 GPU benchmarks across all 4 ETT datasets showed small data single pass bidirectional LoRA (`2.0380` / `2.3576` / `3.0222` MAE) underperformed zero shot dual pass `TimestralImputer` (`0.8973` / `1.1994` / `1.6827` MAE), so LoRA stays out of Cheesestral production.
 
 ## Quick Start
@@ -178,7 +194,7 @@ uv pip install --python .venv/bin/python -e ".[ops]"
 
 ### Verify Installation
 
-Run the full automated test suite (47 unit, integration, Timestral Ops, edge operations, API, CLI, compliance isolation, and prose audit tests):
+Run the full automated test suite (51 unit, integration, French logger ingestion, Timestral Ops, edge operations, API, CLI, compliance isolation, and prose audit tests):
 
 ```bash
 .venv/bin/pytest -v

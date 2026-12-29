@@ -90,7 +90,7 @@ MAX_UPLOAD_BYTES: int = 10 * 1024 * 1024
 ALLOWED_IMAGE_SUFFIXES: set[str] = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 ALLOWED_CAMERA_MODES: set[str] = {"sentinel_camera", "phone_flip", "robot_arm"}
 ALLOWED_PROVIDERS: set[str] = {"auto", "local_openai", "mistral_api", "offline_cv"}
-ALLOWED_CSV_FORMATS: set[str] = {"auto", "govee", "inkbird", "zenodo", "generic", "json"}
+ALLOWED_CSV_FORMATS: set[str] = {"auto", "govee", "inkbird", "zenodo", "generic", "json", "xlsx"}
 
 
 class ForecastRequest(BaseModel):
@@ -425,7 +425,7 @@ def create_app(state: AppState | None = None) -> FastAPI:
         if not points:
             raise HTTPException(
                 status_code=400,
-                detail="No valid temperature and humidity rows were found in the uploaded file.",
+                detail="No valid temperature rows were found in the uploaded file.",
             )
 
         target_db = app_state.ensure_initialized()

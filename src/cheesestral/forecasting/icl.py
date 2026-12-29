@@ -542,13 +542,28 @@ def classify_event_window(
     engine = get_shared_engine(model_id=model_id)
     forecaster = engine.get_forecaster()
     encoder = icl.TimestralEncoder(model=forecaster.model, device=engine.device)
-    clf = icl.TimestralClassifier(
-        encoder=encoder,
-        representation_mode="auto",
-        bidirectional=True,
-        use_random_conv=True,
-        global_norm=True,
-    )
+    import inspect
+
+    clf_params = inspect.signature(icl.TimestralClassifier.__init__).parameters
+    if "encoding_mode" in clf_params:
+        clf = icl.TimestralClassifier(
+            encoder=encoder,
+            representation_mode="auto",
+            encoding_mode="dual_causal",
+            shifts=(0, 8, 16, 24),
+            min_series_len=128,
+            feature_preset="pure",
+            head="auto",
+            global_norm=True,
+        )
+    else:
+        clf = icl.TimestralClassifier(
+            encoder=encoder,
+            representation_mode="auto",
+            bidirectional=True,
+            use_random_conv=True,
+            global_norm=True,
+        )
 
     t0 = time.perf_counter()
     res = clf.classify(x_train, y_train, x_target)

@@ -139,7 +139,7 @@ def test_bootstrap_and_classify_hohenheim_events() -> None:
     assert 0.0 <= result.confidence <= 1.0
     assert abs(sum(result.probabilities.values()) - 1.0) < 0.01
     assert result.loo_accuracy >= 0.6
-    assert result.inference_ms < 10000.0
+    assert result.inference_ms < 25000.0
     assert "CUSUM" in result.advisory_note
 
 

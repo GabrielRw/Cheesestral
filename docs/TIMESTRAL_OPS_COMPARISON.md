@@ -5,8 +5,8 @@ Handoff summary for the Cheesestral project comparing vanilla `mistralai/timestr
 ## 1. Context and Repositories
 
 * **Cheesestral**: https://github.com/GabrielRw/Cheesestral (local first cheese cave and cold storage intelligence engine powered by Mistral `Timestral`)
-* **`timestral-ops`**: https://github.com/GabrielRw/timestral-ops (commit `49ec3c5`, Apache 2.0, 12/12 unit tests passing)
-* **Why `timestral-ops` exists**: `EDF-Lab/ts-icl` (`TS-ICL-v2`) unifies forecasting, imputation, and frozen representation classification, but its weights carry a **non commercial license**. `timestral-ops` brings zero shot bidirectional probabilistic imputation, frozen embedding classification (exact SVD Leave One Out Ridge + random 1D convolutions), continuous fractional RoPE timestamps, and optional bidirectional LoRA directly to unmodified `Timestral-5M`, `Timestral-28M`, `Timestral-123M`, and `Timestral-209M` checkpoints (Apache 2.0 code, Modified MIT weights), keeping Cheesestral commercially clean.
+* **`timestral-ops`**: https://github.com/GabrielRw/timestral-ops (v0.2.1, Apache 2.0)
+* **Why `timestral-ops` exists**: `EDF-Lab/ts-icl` (`TS-ICL-v2`) unifies forecasting, imputation, and frozen representation classification, but its weights carry a **non commercial license**. `timestral-ops` brings zero shot bidirectional probabilistic imputation, frozen embedding classification (v0.2 dual causal encoding, 4 shift dense patching, quantile PPV convolutions, and exact SVD Leave One Out Ridge), continuous fractional RoPE timestamps, and optional bidirectional LoRA directly to unmodified `Timestral-5M`, `Timestral-28M`, `Timestral-123M`, and `Timestral-209M` checkpoints (Apache 2.0 code, Modified MIT weights), keeping Cheesestral commercially clean.
 
 ## 2. Masked Block Imputation on Cheesestral's Three Real Datasets
 
@@ -49,13 +49,17 @@ Evaluated on real University of Hohenheim cold storage telemetry paired with `ex
 * **Window size**: 32 minutes (`[t - 10 min, t + 22 min)` around each `Door opened` timestamp, deduplicated so kept openings are at least 15 minutes apart).
 * **Strict chronological split at `2024-09-06`** (zero temporal leakage across days): `train = 30 pos / 30 neg` (negative pool 99), `test = 22 pos / 22 neg` (negative pool 91).
 
-| Model | Mode | LOO Acc | Test Acc | Bal Acc | Sec |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| Raw Summary Stats + LOO Ridge | stats | 0.9833 | 0.7273 | 0.7273 | 0.01 |
-| `Timestral-5M` (`timestral-ops`) | combined | 1.0000 | **0.8636** | **0.8636** | **0.10** |
-| `Timestral-28M` (`timestral-ops`) | combined | 1.0000 | **0.8636** | **0.8636** | 0.18 |
+| Version / Model | Mode | Test Acc | Bal Acc | Sec (CPU) |
+| :--- | :--- | :--- | :--- | :--- |
+| Raw Summary Stats + LOO Ridge | stats | 0.7273 | 0.7273 | 0.01 |
+| `Timestral-5M` (v0.1 bidir mask) | combined | 0.8636 | 0.8636 | 0.10 |
+| `Timestral-28M` (v0.1 bidir mask) | combined | 0.8636 | 0.8636 | 0.18 |
+| **`Timestral-5M` (v0.2 pure)** | `combined:linear` | **0.9545** | **0.9545** | 2.56 |
+| **`timestral-ops-5M` (v0.2 hybrid)** | `hybrid_combined:linear` | **0.9773** | **0.9773** | 3.54 |
+| **`Timestral-28M` (v0.2 pure)** | `combined:linear` | **0.9773** | **0.9773** | 7.08 |
+| **`timestral-ops-28M` (v0.2 hybrid)** | `hybrid_combined:linear` | **0.9773** | **0.9773** | 11.19 |
 
-Frozen `Timestral-5M` and `Timestral-28M` beat the standardized summary statistics Ridge baseline (`mean`, `std`, `min`, `max`, `delta`) by **+13.6 percentage points** on unseen future days in under `0.20` seconds on Apple M4 CPU.
+Frozen `Timestral-28M` (v0.2 pure, zero raw convs, zero retraining) jumped **+11.4 percentage points** over v0.1 (`0.8636` to `0.9773`) and **+25.0 points** over the standardized summary statistics Ridge baseline on unseen future days.
 
 ### Why `hospital-ahu03` Was Excluded from Classification
 
@@ -70,14 +74,16 @@ Executed on a Google Colab `NVIDIA A100-SXM4-40GB` (`notebooks/colab_benchmarks.
   * Block len 32 MAE: Linear `1.7485`, `Timestral-5M` Forward `1.7132`, `Timestral-5M` Bidirectional **`1.1994`** (`80.9%` cov), `TS-ICL-v2` `1.0168` (`77.5%` cov).
   * Block len 64 MAE / RMSE: Linear `2.2175` / `2.9805`, `Timestral-5M` Forward `2.4123` / `3.2345`, `Timestral-5M` Bidirectional **`1.6827` / `2.2939`** (`81.6%` cov), `TS-ICL-v2` `1.6355` / `2.2992` (`78.6%` cov). At 64 steps, zero shot 5M `Timestral` matches 39M non commercial `TS-ICL-v2` on RMSE.
   * Honest negative finding: single pass `BidirectionalTimestralLoRA` (rank 8, 8 epochs on 404 windows, pinball loss `1.0402 -> 0.8846`) degraded accuracy to `2.0380` / `2.3576` / `3.0222` MAE. Stick to zero shot dual pass `TimestralImputer` unless training on a much larger multi domain dataset.
-* **`UCR` univariate classification (18 of 20 datasets; 2 Zenodo HTTP 504 skips)**: `TS-ICL-v2` `0.9551` (`1,149.9 s`), `MiniROCKET` `0.9515` (`53.5 s`), `Timestral-5M` `0.9096` (`22.4 s`, **51x faster** than `TS-ICL-v2`), `Timestral-28M` `0.9070` (`38.1 s`). Won on `Beef` (`0.9333` vs `0.8000`/`0.8333`) and `ItalyPowerDemand` (`0.9699` vs `0.9602`/`0.9640`); trailed on short sharp spike series (`TwoLeadECG`, `FaceFour`, `Lightning7`) due to `patch_size = 32`.
-* **`UEA` multivariate classification (all 8 datasets)**: `MiniROCKET` `0.9551` (`18.4 s`), `Timestral-28M` `0.9138` (`14.5 s`), `Timestral-5M` `0.9023` (`12.6 s`). Beat `MiniROCKET` on `UWaveGestureLibrary` (`0.9500` and `0.9344` vs `0.9312`).
+* **`UCR` univariate classification (all 20 datasets + `UCR_18` vs `TS-ICL-v2`)**:
+  * On all 20 datasets: `Timestral-5M` (v0.2 pure) **`0.9554`** (`78.15 s`, #1 overall) vs `MiniROCKET` `0.9518` (`60.06 s`), `Timestral-28M` (v0.2 pure) `0.9511` (`102.17 s`).
+  * On `UCR_18`: `TS-ICL-v2` `0.9551` (`1,149.9 s`), `Timestral-5M` (v0.2 pure) **`0.9545`** (**`73.8 s`**, **15.6x faster** than `TS-ICL-v2`), `MiniROCKET` `0.9515` (`59.0 s`), up from `0.9096` in v0.1 (`+4.49` points).
+* **`UEA` multivariate classification (all 8 datasets)**: `timestral-ops-5M` (v0.2 hybrid) **`0.9613`** (`41.02 s`, #1 overall), `timestral-ops-28M` (v0.2 hybrid) `0.9582` (`60.85 s`), `Timestral-28M` (v0.2 pure) `0.9563` (`42.98 s`), `Timestral-5M` (v0.2 pure) `0.9551` (`26.36 s`), `MiniROCKET` `0.9551` (`18.18 s`), up from `0.9023` and `0.9138` in v0.1.
 
 ## 5. Recommended Integration Steps Inside Cheesestral
 
 1. **Preserve native `NaN` + `observation_mask` in `src/cheesestral/forecasting/timestral_engine.py`**: Stop calling `_fill_array()` (linear interpolation) on interior sensor gaps before invoking `TimestralForecaster.forecast()`. Passing genuine `NaN` entries lets `Timestral`'s built in `[values, missing]` patch channel distinguish dropouts from real flat readings.
 2. **Optional `TimestralImputer` for forecasting and backtest visualization only**: When a creamery exports CSV logs with multi hour battery probe dropouts, use `timestral_ops.TimestralImputer(..., direction="bidirectional")` only to reconstruct forecast context windows or diagnostic charts. **Strict HACCP guardrail**: never write imputed values into legal SQLite telemetry rows or ReportLab HACCP PDF exports; always retain raw gaps and `sensor_offline` watchdog alerts.
-3. **Few shot event classifier alongside CUSUM rules in `src/cheesestral/forecasting/detectors.py`**: Keep deterministic CUSUM detectors as the primary explainable alarm path today. Once a pilot creamery accumulates a small set of operator tagged windows (for example: *normal defrost*, *door left open*, *wheel turning*, *evaporator icing*), wire `TimestralClassifier` (which already hit `86.4%` chronological accuracy on Hohenheim door openings in `0.10 s` on CPU) as a secondary confirmation tagger to reduce false positive defrost alarms.
+3. **Few shot event classifier alongside CUSUM rules in `src/cheesestral/forecasting/detectors.py`**: Keep deterministic CUSUM detectors as the primary explainable alarm path today. Once a pilot creamery accumulates a small set of operator tagged windows (for example: *normal defrost*, *door left open*, *wheel turning*, *evaporator icing*), wire `TimestralClassifier` (v0.2 dual causal dense mode, which hit `97.73%` chronological balanced accuracy on Hohenheim door openings in `7.08 s` on CPU with `Timestral-28M` pure, and `3.54 s` with `timestral-ops-5M` hybrid) as a secondary confirmation tagger to reduce false positive defrost alarms.
 4. **Leave `BidirectionalTimestralLoRA` out of Cheesestral production**: Zero shot dual pass `TimestralImputer` outperformed small data LoRA across every tested ETT block length with zero training overhead.
 
 ## 6. Reproduction Commands

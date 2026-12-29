@@ -21,8 +21,9 @@
     scenario: "none",
     backend: "auto",
     backtestReport: null,
-    btWindow: "all",
+    btWindow: "1",
     btMetric: "temperature",
+    activeView: "monitor",
     btShowBaseline: true,
     btShow28m: true,
     btShowMisses: true,
@@ -179,6 +180,16 @@
       });
     });
 
+    // Auto hide RH and Dew Point KPI cards and metric selectors on temperature only sites
+    const rhCard = byId("kpi-rh-card");
+    const dewCard = byId("kpi-dew-card");
+    const metricGroup = byId("metric-group");
+    const btMetricGroup = byId("bt-metric-group");
+    if (rhCard) rhCard.hidden = !humCap;
+    if (dewCard) dewCard.hidden = !humCap;
+    if (metricGroup) metricGroup.hidden = !humCap;
+    if (btMetricGroup) btMetricGroup.hidden = !humCap;
+
     if (!humCap) {
       if (state.metric !== "temperature") {
         state.metric = "temperature";
@@ -284,13 +295,48 @@
     byId("kpi-dew").textContent = humCap ? formatNum(currentDew, 1) : "N/A";
 
     if (cave) {
+      const heroTitle = byId("hero-site-title");
+      const heroMeta = byId("hero-site-meta");
+      const sbName = byId("sidebar-site-name");
+      const sbTemp = byId("sidebar-target-temp");
+      const sbRh = byId("sidebar-target-rh");
+      if (heroTitle) {
+        heroTitle.textContent = cleanDisplayText(cave.name || "Cheese cave intelligence") + ".";
+      }
+      if (heroMeta) {
+        heroMeta.textContent =
+          cleanDisplayText(cave.cheese_style || "Cold storage site") +
+          ". Zero shot Timestral forecasting running locally on CPU with zero cloud dependency.";
+      }
+      if (sbName) {
+        sbName.textContent = cleanDisplayText(cave.name || cave.cave_id);
+      }
+      if (sbTemp) {
+        sbTemp.textContent = cave.target_temp_c.toFixed(1) + " ± " + cave.temp_tolerance_c.toFixed(1) + " °C";
+      }
+      if (sbRh) {
+        sbRh.textContent = humCap
+          ? cave.target_rh_pct.toFixed(0) + " ± " + cave.rh_tolerance_pct.toFixed(0) + "%"
+          : "None";
+      }
+
       const tempTargetEl = byId("kpi-temp-target");
       const tempOk = currentTemp !== null && Math.abs(currentTemp - cave.target_temp_c) <= cave.temp_tolerance_c;
       tempTargetEl.textContent = "Target " + cave.target_temp_c.toFixed(1) + " ± " + cave.temp_tolerance_c.toFixed(1) + " °C";
       tempTargetEl.className = "kpi-meta " + (currentTemp === null ? "" : tempOk ? "ok" : "warn");
 
       const rhTargetEl = byId("kpi-rh-target");
-      if (!humCap) {
+      // Auto hide RH and Dew Point KPI cards and metric selectors on temperature only sites
+    const rhCard = byId("kpi-rh-card");
+    const dewCard = byId("kpi-dew-card");
+    const metricGroup = byId("metric-group");
+    const btMetricGroup = byId("bt-metric-group");
+    if (rhCard) rhCard.hidden = !humCap;
+    if (dewCard) dewCard.hidden = !humCap;
+    if (metricGroup) metricGroup.hidden = !humCap;
+    if (btMetricGroup) btMetricGroup.hidden = !humCap;
+
+    if (!humCap) {
         rhTargetEl.textContent = "Not instrumented";
         rhTargetEl.className = "kpi-meta";
       } else {
@@ -300,18 +346,25 @@
       }
 
       const sourceLabel = cave.dataset_source ? cleanDisplayText(cave.dataset_source) : "local telemetry";
-      const weatherNote = hasMatchedWeather(cave) ? "Matched outdoor temperature" : "No Matched Outdoor Weather";
-      const targetStr = humCap
-        ? "Target " + cave.target_temp_c.toFixed(1) + " °C and " + cave.target_rh_pct.toFixed(0) + "% RH."
-        : "Target " + cave.target_temp_c.toFixed(1) + " °C (temperature only, RH not instrumented).";
+      const weatherNote = hasMatchedWeather(cave) ? "Outdoor temp matched" : "No outdoor weather";
       byId("cave-style-line").textContent =
-        cleanDisplayText(cave.cheese_style || "Monitoring site") +
-        " | Source: " + sourceLabel +
-        " | " + weatherNote +
-        " | " + targetStr;
+        "Target " + cave.target_temp_c.toFixed(1) + " °C" +
+        (humCap ? " and " + cave.target_rh_pct.toFixed(0) + "% RH" : "") +
+        " | " + sourceLabel +
+        " | " + weatherNote;
     }
 
     const marginEl = byId("kpi-margin");
+    // Auto hide RH and Dew Point KPI cards and metric selectors on temperature only sites
+    const rhCard = byId("kpi-rh-card");
+    const dewCard = byId("kpi-dew-card");
+    const metricGroup = byId("metric-group");
+    const btMetricGroup = byId("bt-metric-group");
+    if (rhCard) rhCard.hidden = !humCap;
+    if (dewCard) dewCard.hidden = !humCap;
+    if (metricGroup) metricGroup.hidden = !humCap;
+    if (btMetricGroup) btMetricGroup.hidden = !humCap;
+
     if (!humCap) {
       marginEl.textContent = "Not instrumented";
       marginEl.className = "kpi-meta";
@@ -766,22 +819,22 @@
         .map((a) => {
           const isBest = bestTempMae !== null && typeof a.temp_mae_c === "number" && Math.abs(a.temp_mae_c - bestTempMae) < 1e-6;
           const weatherFlag = a.used_weather ? "Yes" : "No";
-          const pinballTriplet = humCap
+          const pinballCell = humCap
             ? formatNum(a.temp_pinball_loss, 3) + " / " + formatNum(a.rh_pinball_loss, 2) + " / " + formatNum(a.dp_pinball_loss, 3)
-            : formatNum(a.temp_pinball_loss, 3) + " / N/A / N/A";
-          const covTriplet = humCap
+            : formatNum(a.temp_pinball_loss, 3);
+          const covCell = humCap
             ? formatNum(a.temp_coverage_80_pct, 1) + "% / " + formatNum(a.rh_coverage_80_pct, 1) + "% / " + formatNum(a.dp_coverage_80_pct, 1) + "%"
-            : formatNum(a.temp_coverage_80_pct, 1) + "% / N/A / N/A";
+            : formatNum(a.temp_coverage_80_pct, 1) + "%";
           const lat = typeof a.inference_ms_avg === "number" ? a.inference_ms_avg.toFixed(1) + " ms" : "N/A";
           return (
             "<tr class='" + (isBest ? "row-best" : "") + "'>" +
             "<td><strong>" + escapeHtml(formatModelName(a.name || a.model_id)) + "</strong></td>" +
             "<td class='mono'>" + weatherFlag + "</td>" +
             "<td class='mono'>" + formatNum(a.temp_mae_c, 3) + " °C</td>" +
-            "<td class='mono'>" + (humCap ? formatNum(a.rh_mae_pct, 2) + " %" : "N/A") + "</td>" +
-            "<td class='mono'>" + (humCap ? formatNum(a.dp_mae_c, 3) + " °C" : "N/A") + "</td>" +
-            "<td class='mono'>" + pinballTriplet + "</td>" +
-            "<td class='mono'>" + covTriplet + "</td>" +
+            (humCap ? "<td class='mono'>" + formatNum(a.rh_mae_pct, 2) + " %</td>" : "") +
+            (humCap ? "<td class='mono'>" + formatNum(a.dp_mae_c, 3) + " °C</td>" : "") +
+            "<td class='mono'>" + pinballCell + "</td>" +
+            "<td class='mono'>" + covCell + "</td>" +
             "<td class='mono'>" + lat + "</td>" +
             "</tr>"
           );
@@ -793,7 +846,9 @@
         "<h3 class='bt-section-title'>Model and Covariate Ablation Comparison</h3>" +
         "<div class='table-scroll'>" +
         "<table class='swiss-table'>" +
-        "<thead><tr><th>Variant</th><th>Weather</th><th>Temp MAE</th><th>RH MAE</th><th>Dew Point MAE</th><th>Pinball (T / RH / DP)</th><th>80% Coverage (T / RH / DP)</th><th>Avg Latency</th></tr></thead>" +
+        "<thead><tr><th>Variant</th><th>Weather</th><th>Temp MAE</th>" +
+        (humCap ? "<th>RH MAE</th><th>Dew Point MAE</th><th>Pinball (T / RH / DP)</th><th>80% Coverage (T / RH / DP)</th>" : "<th>Temp Pinball</th><th>80% Coverage</th>") +
+        "<th>Avg Latency</th></tr></thead>" +
         "<tbody>" + ablationRows + "</tbody>" +
         "</table>" +
         "</div>" +
@@ -861,8 +916,35 @@
         "</div>";
     }
 
+    const rhBtCard = humCap
+      ? "<div class='bt-card'>" +
+        "<div class='bt-card-label'>Relative Humidity</div>" +
+        "<div class='bt-card-value'>" + formatNum(report.rh_mae_pct, 2) + " % MAE</div>" +
+        "<div class='bt-card-compare'>Baseline: " + formatNum(report.baseline_rh_mae_pct, 2) + " %</div>" +
+        "<div class='bt-card-subgrid'>" +
+        "<span>RMSE: <strong>" + formatNum(report.rh_rmse_pct, 2) + "</strong></span>" +
+        "<span>Pinball: <strong>" + formatNum(report.rh_pinball_loss, 2) + "</strong></span>" +
+        "<span>80% Cov: <strong>" + formatNum(report.rh_coverage_80_pct, 1) + "%</strong></span>" +
+        "<span>Width: <strong>" + formatNum(report.rh_interval_width_pct, 2) + " %</strong></span>" +
+        "</div>" +
+        "</div>"
+      : "";
+    const dpBtCard = humCap
+      ? "<div class='bt-card'>" +
+        "<div class='bt-card-label'>Dew Point (Direct Target)</div>" +
+        "<div class='bt-card-value'>" + formatNum(report.dp_mae_c, 3) + " °C MAE</div>" +
+        "<div class='bt-card-compare'>" + report.windows_evaluated + " rolling windows evaluated</div>" +
+        "<div class='bt-card-subgrid'>" +
+        "<span>RMSE: <strong>" + formatNum(report.dp_rmse_c, 3) + "</strong></span>" +
+        "<span>Pinball: <strong>" + formatNum(report.dp_pinball_loss, 3) + "</strong></span>" +
+        "<span>80% Cov: <strong>" + formatNum(report.dp_coverage_80_pct, 1) + "%</strong></span>" +
+        "<span>Width: <strong>" + formatNum(report.dp_interval_width_c, 2) + " °C</strong></span>" +
+        "</div>" +
+        "</div>"
+      : "";
+
     container.innerHTML =
-      "<div class='backtest-metrics-grid-3'>" +
+      "<div class='" + (humCap ? "backtest-metrics-grid-3" : "kpi-strip") + "'>" +
       "<div class='bt-card'>" +
       "<div class='bt-card-label'>Temperature</div>" +
       "<div class='bt-card-value'>" + formatNum(report.temp_mae_c, 3) + " °C MAE</div>" +
@@ -874,28 +956,8 @@
       "<span>Width: <strong>" + formatNum(report.temp_interval_width_c, 2) + " °C</strong></span>" +
       "</div>" +
       "</div>" +
-      "<div class='bt-card'>" +
-      "<div class='bt-card-label'>Relative Humidity</div>" +
-      "<div class='bt-card-value'>" + (humCap ? formatNum(report.rh_mae_pct, 2) + " % MAE" : "Not instrumented") + "</div>" +
-      "<div class='bt-card-compare'>" + (humCap ? "Baseline: " + formatNum(report.baseline_rh_mae_pct, 2) + " %" : "Temperature only site") + "</div>" +
-      "<div class='bt-card-subgrid'>" +
-      "<span>RMSE: <strong>" + (humCap ? formatNum(report.rh_rmse_pct, 2) : "N/A") + "</strong></span>" +
-      "<span>Pinball: <strong>" + (humCap ? formatNum(report.rh_pinball_loss, 2) : "N/A") + "</strong></span>" +
-      "<span>80% Cov: <strong>" + (humCap ? formatNum(report.rh_coverage_80_pct, 1) + "%" : "N/A") + "</strong></span>" +
-      "<span>Width: <strong>" + (humCap ? formatNum(report.rh_interval_width_pct, 2) + " %" : "N/A") + "</strong></span>" +
-      "</div>" +
-      "</div>" +
-      "<div class='bt-card'>" +
-      "<div class='bt-card-label'>Dew Point (Direct Target)</div>" +
-      "<div class='bt-card-value'>" + (humCap ? formatNum(report.dp_mae_c, 3) + " °C MAE" : "Not instrumented") + "</div>" +
-      "<div class='bt-card-compare'>" + report.windows_evaluated + " rolling windows evaluated</div>" +
-      "<div class='bt-card-subgrid'>" +
-      "<span>RMSE: <strong>" + (humCap ? formatNum(report.dp_rmse_c, 3) : "N/A") + "</strong></span>" +
-      "<span>Pinball: <strong>" + (humCap ? formatNum(report.dp_pinball_loss, 3) : "N/A") + "</strong></span>" +
-      "<span>80% Cov: <strong>" + (humCap ? formatNum(report.dp_coverage_80_pct, 1) + "%" : "N/A") + "</strong></span>" +
-      "<span>Width: <strong>" + (humCap ? formatNum(report.dp_interval_width_c, 2) + " °C" : "N/A") + "</strong></span>" +
-      "</div>" +
-      "</div>" +
+      rhBtCard +
+      dpBtCard +
       "</div>" +
       "<div class='backtest-chart-box' id='backtest-chart-slot'></div>" +
       ablationsHtml +
@@ -935,6 +997,7 @@
     const box = byId("rind-result-box");
     const strip = byId("rind-history-strip");
     const historyList = byId("rind-history-list");
+    if (!box) return;
 
     if (!state.rindAudits || state.rindAudits.length === 0) {
       box.innerHTML =
@@ -1349,11 +1412,15 @@
   async function loadCaveData() {
     if (!state.currentCaveId) return;
     const cid = encodeURIComponent(state.currentCaveId);
-    const [telRes, alertsRes, rindRes] = await Promise.all([
+    const hasRindUi = Boolean(byId("rind-result-box"));
+    const fetches = [
       apiFetch("/api/caves/" + cid + "/telemetry?hours=168"),
       apiFetch("/api/caves/" + cid + "/alerts"),
-      apiFetch("/api/caves/" + cid + "/rind-audits"),
-    ]);
+    ];
+    if (hasRindUi) {
+      fetches.push(apiFetch("/api/caves/" + cid + "/rind-audits"));
+    }
+    const [telRes, alertsRes, rindRes] = await Promise.all(fetches);
 
     const telPayload = await telRes.json();
     const parsed = extractTelemetryPayload(telPayload);
@@ -1368,9 +1435,14 @@
     const alertsPayload = await alertsRes.json();
     state.alerts = Array.isArray(alertsPayload) ? alertsPayload : [];
 
-    const rindPayload = await rindRes.json();
-    state.rindAudits = Array.isArray(rindPayload) ? rindPayload : [];
-    state.selectedAuditId = state.rindAudits.length > 0 ? state.rindAudits[0].id : null;
+    if (rindRes) {
+      const rindPayload = await rindRes.json();
+      state.rindAudits = Array.isArray(rindPayload) ? rindPayload : [];
+      state.selectedAuditId = state.rindAudits.length > 0 ? state.rindAudits[0].id : null;
+    } else {
+      state.rindAudits = [];
+      state.selectedAuditId = null;
+    }
 
     syncSiteCapabilityControls();
     renderKpis();
@@ -1446,7 +1518,11 @@
 
   function renderIclLabels() {
     const body = byId("icl-labels-body");
+    const sumEl = byId("icl-labels-summary");
     const rows = state.iclLabels || [];
+    if (sumEl) {
+      sumEl.textContent = "Saved event labels (" + rows.length + ")";
+    }
     if (rows.length === 0) {
       body.innerHTML = "<tr><td colspan='4' class='mono'>No labeled windows stored yet.</td></tr>";
       return;
@@ -1642,7 +1718,7 @@
         const cached = await latestRes.json();
         if (cached && cached.cave_id === caveIdAtStart && state.currentCaveId === caveIdAtStart) {
           state.backtestReport = cached;
-          state.btWindow = "all";
+          state.btWindow = cached.window_traces && cached.window_traces.length > 0 ? String(cached.window_traces[0].window_index) : "all";
           renderBacktest(cached);
           return;
         }
@@ -1657,7 +1733,7 @@
       if (runRes.ok && state.currentCaveId === caveIdAtStart) {
         const fresh = await runRes.json();
         state.backtestReport = fresh;
-        state.btWindow = "all";
+        state.btWindow = fresh.window_traces && fresh.window_traces.length > 0 ? String(fresh.window_traces[0].window_index) : "all";
         renderBacktest(fresh);
       }
     } catch (_) {
@@ -1738,7 +1814,9 @@
         body: JSON.stringify({ backend: runBackend, windows }),
       });
       state.backtestReport = await res.json();
-      state.btWindow = "all";
+      state.btWindow = state.backtestReport.window_traces && state.backtestReport.window_traces.length > 0
+        ? String(state.backtestReport.window_traces[0].window_index)
+        : "all";
       renderBacktest(state.backtestReport);
       showBanner("Backtest complete using " + formatModelName(state.backtestReport.model_used) + ".", "ok");
     } catch (err) {
@@ -1915,9 +1993,12 @@
     byId("run-forecast-btn").addEventListener("click", runForecast);
     byId("run-backtest-btn").addEventListener("click", runBacktest);
     byId("csv-upload-form").addEventListener("submit", uploadCsv);
-    byId("run-sample-rind-btn").addEventListener("click", () => runSampleRindInspection("procedural"));
-    byId("run-cridb-rind-btn").addEventListener("click", () => runSampleRindInspection("cridb"));
-    byId("rind-upload-form").addEventListener("submit", runCustomRindUpload);
+    const sampleRindBtn = byId("run-sample-rind-btn");
+    const cridbRindBtn = byId("run-cridb-rind-btn");
+    const rindForm = byId("rind-upload-form");
+    if (sampleRindBtn) sampleRindBtn.addEventListener("click", () => runSampleRindInspection("procedural"));
+    if (cridbRindBtn) cridbRindBtn.addEventListener("click", () => runSampleRindInspection("cridb"));
+    if (rindForm) rindForm.addEventListener("submit", runCustomRindUpload);
     byId("run-watchdog-btn").addEventListener("click", runWatchdogCheck);
     byId("push-reading-form").addEventListener("submit", pushLiveReading);
     byId("test-notify-btn").addEventListener("click", sendTestNotification);
@@ -2032,8 +2113,95 @@
     });
   }
 
+  function applyTheme(theme) {
+    const normalized = theme === "dark" ? "dark" : "light";
+    document.documentElement.setAttribute("data-theme", normalized);
+    try {
+      localStorage.setItem("cheesestral_theme", normalized);
+    } catch (_) {
+      // Ignore storage restriction in private mode
+    }
+    const labelEl = byId("theme-toggle-label");
+    const iconEl = byId("theme-icon");
+    if (labelEl) {
+      labelEl.textContent = normalized === "dark" ? "Light Mode" : "Dark Mode";
+    }
+    if (iconEl) {
+      iconEl.innerHTML =
+        normalized === "dark"
+          ? "<circle cx='12' cy='12' r='4'/><path d='M12 2v2'/><path d='M12 20v2'/><path d='m4.93 4.93 1.41 1.41'/><path d='m17.66 17.66 1.41 1.41'/><path d='M2 12h2'/><path d='M20 12h2'/><path d='m6.34 17.66-1.41 1.41'/><path d='m19.07 4.93-1.41 1.41'/>"
+          : "<path d='M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z'/>";
+    }
+    if (state.forecast) {
+      renderForecastChart();
+    }
+    if (state.backtestReport) {
+      renderBacktest(state.backtestReport);
+    }
+    if (state.iclReport) {
+      renderIclImputation();
+    }
+  }
+
+  function initTheme() {
+    let saved = "light";
+    try {
+      const raw = localStorage.getItem("cheesestral_theme");
+      if (raw === "dark" || raw === "light") saved = raw;
+    } catch (_) {
+      saved = "light";
+    }
+    applyTheme(saved);
+  }
+
+  function setActiveView(viewId) {
+    state.activeView = viewId;
+    document.querySelectorAll(".workspace-view[data-view-panel]").forEach((panel) => {
+      panel.hidden = panel.getAttribute("data-view-panel") !== viewId;
+    });
+    document.querySelectorAll(".sidebar-link[data-view]").forEach((btn) => {
+      const isActive = btn.getAttribute("data-view") === viewId;
+      btn.classList.toggle("active", isActive);
+      btn.setAttribute("aria-selected", isActive ? "true" : "false");
+    });
+    if (viewId === "backtest" && state.backtestReport) {
+      renderBacktestExplorer();
+    } else if (viewId === "ops" && state.iclReport) {
+      renderIclImputation();
+    }
+    window.scrollTo({ top: 0, behavior: "auto" });
+  }
+
+  function wireSidebarNav() {
+    const btns = Array.from(document.querySelectorAll(".sidebar-link[data-view]"));
+    btns.forEach((btn) => {
+      btn.addEventListener("click", function () {
+        setActiveView(btn.getAttribute("data-view"));
+      });
+    });
+    const advBtn = byId("forecast-adv-toggle");
+    const advDrawer = byId("forecast-advanced-drawer");
+    if (advBtn && advDrawer) {
+      advBtn.addEventListener("click", function () {
+        const opening = advDrawer.hidden;
+        advDrawer.hidden = !opening;
+        advBtn.setAttribute("aria-expanded", opening ? "true" : "false");
+      });
+    }
+    setActiveView(state.activeView || "monitor");
+  }
+
   async function init() {
+    initTheme();
     wireEvents();
+    wireSidebarNav();
+    const themeBtn = byId("theme-toggle-btn");
+    if (themeBtn) {
+      themeBtn.addEventListener("click", function () {
+        const cur = document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
+        applyTheme(cur === "dark" ? "light" : "dark");
+      });
+    }
     try {
       await loadHealthAndCaves();
       await loadCaveData();
