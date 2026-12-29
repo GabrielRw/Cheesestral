@@ -34,7 +34,16 @@
       "has_humidity": true,
       "scaling_applied": false,
       "synthesized_actuators": false,
-      "real_actuator_channels": ["Cold_Valve2"],
+      "real_actuator_channels": ["Cold_Valve2", "Hot_Valve2", "Fresh_Damper2", "Frost2"],
+      "extracted_columns": [
+        "fresh_temp",
+        "frost_temp",
+        "fresh_damper",
+        "fresh_hum",
+        "supply_hum",
+        "cold_valve",
+        "hot_valve"
+      ],
       "labeled_faults": ["Damper (fault_code=1)", "Valve (fault_code=2)"],
       "local_dir": "data/raw/zenodo_hvac",
       "files": [
@@ -110,6 +119,11 @@
     {
       "model_id": "mistralai/Timestral-28M",
       "local_cache_snapshot": "/Users/gabriel/.cache/huggingface/hub/models--mistralai--Timestral-28M/snapshots/49b26409ac87b5935539a5d8ffe7f397b720db47",
+      "offline_ready": true
+    },
+    {
+      "model_id": "mistralai/Timestral-123M",
+      "local_cache_snapshot": "/Users/gabriel/.cache/huggingface/hub/models--mistralai--Timestral-123M/snapshots/5a147287addda85f6acd8da3fb8858fe9af7e8f7",
       "offline_ready": true
     }
   ]

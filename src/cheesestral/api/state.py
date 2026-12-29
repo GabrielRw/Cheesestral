@@ -16,6 +16,7 @@ from cheesestral.config import (
     DEFAULT_CAVES,
     DEFAULT_TIMESTRAL_MODEL_ID,
     FALLBACK_TIMESTRAL_MODEL_ID,
+    LARGE_TIMESTRAL_MODEL_ID,
     SAMPLE_RIND_PHOTOS_DIR,
     UPLOADS_DIR,
     ZENODO_DIR,
@@ -119,6 +120,10 @@ class AppState:
             latest = haccp.get_latest_telemetry_per_sensor(cave.cave_id, db_path=target_db)
             if latest and all(p.compressor_amps is None for p in latest):
                 needs_reseed = True
+        if not needs_reseed and cave.cave_id == "hospital-ahu03":
+            latest = haccp.get_latest_telemetry_per_sensor(cave.cave_id, db_path=target_db)
+            if latest and all(p.aux_temp_c is None for p in latest):
+                needs_reseed = True
         if not needs_reseed:
             return
         try:
@@ -192,9 +197,15 @@ class AppState:
             model_id=FALLBACK_TIMESTRAL_MODEL_ID,
             local_files_only=True,
         )
+        available_large = is_timestral_available(
+            model_id=LARGE_TIMESTRAL_MODEL_ID,
+            local_files_only=True,
+        )
         available_models: list[str] = []
         if available_default:
             available_models.append(model_id)
+        if available_large and LARGE_TIMESTRAL_MODEL_ID not in available_models:
+            available_models.append(LARGE_TIMESTRAL_MODEL_ID)
         if available_fallback and FALLBACK_TIMESTRAL_MODEL_ID not in available_models:
             available_models.append(FALLBACK_TIMESTRAL_MODEL_ID)
 

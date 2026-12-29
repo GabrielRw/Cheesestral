@@ -115,7 +115,7 @@ def _extract_ahu03_binned_csv(xlsx_path: Path, out_csv_path: Path, bin_size: int
             for si in ss.findall("x:si", ns):
                 shared.append("".join(t.text or "" for t in si.iter("{http://schemas.openxmlformats.org/spreadsheetml/2006/main}t")))
 
-        rows: list[tuple[int, float, float, float, float, float, int, int]] = []
+        rows: list[tuple[int, float, float, float, float, float, float, float, int, int]] = []
         with zf.open("xl/worksheets/sheet1.xml") as handle:
             for _, elem in ET.iterparse(handle, events=("end",)):
                 if elem.tag.endswith("}row"):
@@ -136,8 +136,10 @@ def _extract_ahu03_binned_csv(xlsx_path: Path, out_csv_path: Path, bin_size: int
                             (
                                 int(float(vals.get("A", "0") or 0)),
                                 float(vals.get("B", "nan") or "nan"),
+                                float(vals.get("E", "nan") or "nan"),
                                 float(vals.get("F", "nan") or "nan"),
                                 float(vals.get("G", "nan") or "nan"),
+                                float(vals.get("H", "nan") or "nan"),
                                 float(vals.get("I", "nan") or "nan"),
                                 float(vals.get("M", "nan") or "nan"),
                                 int(float(vals.get("N", "0") or 0)),
@@ -148,9 +150,25 @@ def _extract_ahu03_binned_csv(xlsx_path: Path, out_csv_path: Path, bin_size: int
 
     df = pd.DataFrame(
         rows,
-        columns=["sample_idx", "cold_valve", "fresh_hum", "fresh_temp", "hot_valve", "supply_hum", "gt_fault", "fault_code"],
+        columns=[
+            "sample_idx",
+            "cold_valve",
+            "fresh_damper",
+            "fresh_hum",
+            "fresh_temp",
+            "frost_temp",
+            "hot_valve",
+            "supply_hum",
+            "gt_fault",
+            "fault_code",
+        ],
     )
-    for col, lo, hi in (("fresh_temp", 0.5, 60.0), ("fresh_hum", 1.0, 100.0), ("supply_hum", 1.0, 100.0)):
+    for col, lo, hi in (
+        ("fresh_temp", 0.5, 60.0),
+        ("frost_temp", -30.0, 60.0),
+        ("fresh_hum", 1.0, 100.0),
+        ("supply_hum", 1.0, 100.0),
+    ):
         bad = (df[col] < lo) | (df[col] > hi)
         df.loc[bad, col] = np.nan
 
@@ -159,6 +177,8 @@ def _extract_ahu03_binned_csv(xlsx_path: Path, out_csv_path: Path, bin_size: int
         sample_start=("sample_idx", "min"),
         sample_end=("sample_idx", "max"),
         fresh_temp=("fresh_temp", "mean"),
+        frost_temp=("frost_temp", "mean"),
+        fresh_damper=("fresh_damper", "mean"),
         fresh_hum=("fresh_hum", "mean"),
         supply_hum=("supply_hum", "mean"),
         cold_valve=("cold_valve", "mean"),
@@ -166,7 +186,7 @@ def _extract_ahu03_binned_csv(xlsx_path: Path, out_csv_path: Path, bin_size: int
         gt_fault=("gt_fault", "max"),
         fault_code=("fault_code", lambda s: int(s.mode().iloc[0]) if len(s.mode()) else 0),
     )
-    for col in ("fresh_temp", "fresh_hum", "supply_hum", "cold_valve", "hot_valve"):
+    for col in ("fresh_temp", "frost_temp", "fresh_damper", "fresh_hum", "supply_hum", "cold_valve", "hot_valve"):
         agg[col] = agg[col].interpolate(limit_direction="both").round(3)
 
     out_csv_path.parent.mkdir(parents=True, exist_ok=True)
@@ -323,6 +343,8 @@ def load_ahu03_telemetry(
         supply_rh = round(max(1.0, min(100.0, float(row.supply_hum))), 3)
         cold_duty = round(max(0.0, min(1.0, float(row.cold_valve) / 100.0)), 4)
         hot_duty = round(max(0.0, min(1.0, float(row.hot_valve) / 100.0)), 4)
+        raw_frost = getattr(row, "frost_temp", None)
+        frost_c = round(float(raw_frost), 3) if raw_frost is not None and pd.notna(raw_frost) else None
 
         points.append(
             TelemetryPoint(
@@ -335,7 +357,7 @@ def load_ahu03_telemetry(
                 compressor_on=cold_duty,
                 humidifier_on=None,
                 dew_point_c=round(compute_dew_point_c(temp_c, fresh_rh), 3),
-                aux_temp_c=None,
+                aux_temp_c=frost_c,
                 aux_power=hot_duty,
             )
         )
@@ -350,7 +372,7 @@ def load_ahu03_telemetry(
                 compressor_on=cold_duty,
                 humidifier_on=None,
                 dew_point_c=round(compute_dew_point_c(temp_c, supply_rh), 3),
-                aux_temp_c=None,
+                aux_temp_c=frost_c,
                 aux_power=hot_duty,
             )
         )

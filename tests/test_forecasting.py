@@ -10,11 +10,14 @@ import pytest
 
 from cheesestral.config import DEFAULT_TIMESTRAL_MODEL_ID, get_cave_config
 from cheesestral.forecasting import (
+    LocalRidgeResidualCorrector,
     StatisticalBaselineForecaster,
     absolute_humidity_gm3,
     aggregate_cave_telemetry,
+    build_ridge_features,
     causal_ema_lag,
     conformal_calibrate_quantiles,
+    detect_causal_equipment_cycle,
     detect_compressor_current_anomaly,
     detect_compressor_drift,
     detect_condensation_risk,
@@ -23,6 +26,7 @@ from cheesestral.forecasting import (
     dew_point_c,
     estimate_wall_temp_c,
     forecast_cave,
+    horizon_conformal_calibrate_quantiles,
     is_timestral_available,
     run_all_detectors,
     run_rolling_backtest,
@@ -324,3 +328,72 @@ def test_round5_ct_clamp_compressor_current_diagnostics() -> None:
     assert ct_scenario["detected"] is True
     assert ct_scenario["pre_breach_lead_time_hours"] is not None
     assert ct_scenario["pre_breach_lead_time_hours"] > 2.0
+
+
+def test_round6_cycle_detection_123m_horizon_conformal_and_ridge() -> None:
+    assert is_timestral_available("mistralai/Timestral-123M", local_files_only=True)
+
+    # 1. Causal mechanical cycle detection recovers 5.0 h (20 step) defrost timer
+    cave_cf = get_cave_config("cheese-factory-wip")
+    pts_cf = load_cave_telemetry("cheese-factory-wip", max_steps=672)
+    agg_cf, step_cf = aggregate_cave_telemetry(pts_cf)
+    period, last_peak = detect_causal_equipment_cycle(agg_cf["temp_mean"].to_numpy(), step_minutes=step_cf)
+    assert period is not None and last_peak is not None
+    assert period == pytest.approx(20.0, abs=1.0)
+
+    # Non periodic sites cleanly return (None, None)
+    pts_h = load_cave_telemetry("hohenheim-cold-room", max_steps=672)
+    agg_h, step_h = aggregate_cave_telemetry(pts_h)
+    period_h, _ = detect_causal_equipment_cycle(agg_h["temp_mean"].to_numpy(), step_minutes=step_h)
+    assert period_h is None
+
+    # 2. Horizon stratified split conformal calibration
+    p10 = np.full(32, 10.0)
+    p50 = np.full(32, 12.0)
+    p90 = np.full(32, 14.0)
+    buckets = {
+        "near": np.array([0.2, 0.3, 0.4, 0.5, 0.6, 0.7]),
+        "mid": np.array([1.0, 1.2, 1.4, 1.6, 1.8, 2.0]),
+        "far": np.array([2.5, 2.7, 2.9, 3.1, 3.3, 3.5]),
+    }
+    h10, h50, h90 = horizon_conformal_calibrate_quantiles(p10, p50, p90, buckets, alpha=0.20)
+    assert np.all(h10 <= h50) and np.all(h50 <= h90)
+    assert h90[28] > h90[12] > h90[2]
+
+    # 3. Closed form Local Ridge residual corrector
+    ts = [datetime(2024, 9, 2, 0, 0, tzinfo=timezone.utc) + timedelta(minutes=15 * i) for i in range(48)]
+    feats = build_ridge_features(ts, np.full(48, 4.0), center_value=4.0, cycle_period=20.0)
+    residuals = np.full(48, 0.5)
+    ridge = LocalRidgeResidualCorrector(alpha=30.0, max_correction=1.5)
+    assert ridge.fit(feats, residuals) is True
+    preds = ridge.predict(feats)
+    assert np.allclose(preds, 0.5, atol=0.1)
+
+    # 4. Real offline Timestral 123M inference + full ensemble/horizon/ridge ablation report
+    w_cf = load_cached_weather("cheese-factory-wip")
+    fc_123 = forecast_cave(
+        cave=cave_cf,
+        telemetry=pts_cf,
+        weather=w_cf,
+        horizon_hours=16,
+        backend="timestral",
+        model_id="mistralai/Timestral-123M",
+    )
+    assert fc_123.model_used == "mistralai/Timestral-123M"
+    assert fc_123.used_covariates is True
+    assert np.all(np.isfinite(fc_123.temp_forecast.p50))
+
+    rep = run_rolling_backtest(
+        cave="cheese-factory-wip",
+        windows=4,
+        horizon_steps=64,
+        backend="auto",
+        evaluate_faults=False,
+        evaluate_real_events=False,
+    )
+    names = [a["name"] for a in rep.ablations]
+    assert "Timestral 123M + Weather" in names
+    assert "Timestral Ensemble (123M + 28M + 5M)" in names
+    assert "Timestral + Horizon Conformal" in names
+    assert "Timestral + Local Ridge" in names
+    assert len(rep.window_traces[0]["ablation_123m_temp_p50"]) == 64

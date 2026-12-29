@@ -140,6 +140,174 @@ def _build_calendar_covariates(
     return np.asarray(channels, dtype=np.float32)
 
 
+def detect_causal_equipment_cycle(
+    history_temp: np.ndarray,
+    step_minutes: int = 15,
+) -> tuple[float | None, int | None]:
+    """Detect a tight periodic mechanical cycle strictly from past temperatures.
+
+    Uses local peaks exceeding median + max(1.0, 2.0 * MAD) separated by at
+    least 2 hours. Accepts a cycle only when at least 4 intervals exist, the
+    median period lies in [2.5, 12.0] hours, and relative IQR <= 0.15.
+    """
+    arr = _fill_array(np.asarray(history_temp, dtype=float), 0.0)
+    if len(arr) < 40:
+        return None, None
+
+    med = float(np.median(arr))
+    mad = float(np.median(np.abs(arr - med)))
+    thresh = med + max(1.0, 2.0 * mad)
+    min_sep = max(2, int(round(120.0 / max(1, step_minutes))))
+
+    peaks: list[int] = []
+    for i in range(1, len(arr) - 1):
+        if arr[i] > thresh and arr[i] >= arr[i - 1] and arr[i] >= arr[i + 1]:
+            if not peaks or (i - peaks[-1]) >= min_sep:
+                peaks.append(i)
+            elif arr[i] > arr[peaks[-1]]:
+                peaks[-1] = i
+
+    if len(peaks) < 5:
+        return None, None
+
+    diffs = np.diff(peaks).astype(float)
+    period_steps = float(np.median(diffs))
+    period_hours = (period_steps * step_minutes) / 60.0
+    if not (2.5 <= period_hours <= 12.0):
+        return None, None
+
+    iqr = float(np.percentile(diffs, 75) - np.percentile(diffs, 25))
+    rel_iqr = iqr / max(period_steps, 1e-6)
+    if rel_iqr > 0.15:
+        return None, None
+
+    return period_steps, int(peaks[-1])
+
+
+def _build_cycle_covariates(
+    total_length: int,
+    period_steps: float,
+    last_peak_idx: int,
+) -> np.ndarray:
+    t = np.arange(total_length, dtype=float)
+    phase = (2.0 * math.pi * (t - float(last_peak_idx))) / float(period_steps)
+    return np.vstack([np.sin(phase), np.cos(phase)]).astype(np.float32)
+
+
+def horizon_conformal_calibrate_quantiles(
+    p10: np.ndarray,
+    p50: np.ndarray,
+    p90: np.ndarray,
+    bucket_scores: dict[str, Sequence[float] | np.ndarray],
+    alpha: float = 0.20,
+    clip_min: float | None = None,
+    clip_max: float | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Apply horizon stratified causal split conformal adjustment to quantiles.
+
+    Calibrates three horizon buckets independently: near (0..8), mid (8..24),
+    and far (24..), using strictly past out of sample nonconformity scores.
+    """
+    lo = np.asarray(p10, dtype=float).copy()
+    mid = np.asarray(p50, dtype=float).copy()
+    hi = np.asarray(p90, dtype=float).copy()
+    n = len(mid)
+    if n == 0:
+        return lo, mid, hi
+
+    slices = [
+        ("near", 0, min(8, n)),
+        ("mid", min(8, n), min(24, n)),
+        ("far", min(24, n), n),
+    ]
+    for key, start, end in slices:
+        if start >= end:
+            continue
+        raw_scores = bucket_scores.get(key)
+        if raw_scores is None:
+            continue
+        scores = np.asarray(raw_scores, dtype=float)
+        scores = scores[np.isfinite(scores)]
+        if len(scores) < 5:
+            continue
+        s_len = len(scores)
+        q_level = min(1.0, max(0.0, math.ceil((s_len + 1) * (1.0 - alpha)) / s_len))
+        shift = float(np.quantile(scores, q_level))
+        lo[start:end] = np.minimum(mid[start:end], lo[start:end] - shift)
+        hi[start:end] = np.maximum(mid[start:end], hi[start:end] + shift)
+
+    return _enforce_quantile_order(lo, mid, hi, clip_min=clip_min, clip_max=clip_max)
+
+
+def build_ridge_features(
+    timestamps: Sequence[datetime],
+    pred_p50: Sequence[float] | np.ndarray,
+    center_value: float,
+    cycle_period: float | None = None,
+    cycle_phase_offset: float = 0.0,
+) -> np.ndarray:
+    """Build strictly causal Ridge features known at forecast issuance time."""
+    preds = np.asarray(pred_p50, dtype=float)
+    n = len(preds)
+    feats = np.zeros((n, 7), dtype=float)
+    for i in range(n):
+        utc = _to_utc(timestamps[i])
+        hour_frac = utc.hour + utc.minute / 60.0 + utc.second / 3600.0
+        angle_h = 2.0 * math.pi * hour_frac / 24.0
+        if cycle_period is not None and cycle_period > 0:
+            angle_c = 2.0 * math.pi * (i + cycle_phase_offset) / cycle_period
+            sin_c, cos_c = math.sin(angle_c), math.cos(angle_c)
+        else:
+            sin_c, cos_c = 0.0, 0.0
+        h_frac = (i + 1) / max(1, n)
+        feats[i, 0] = 1.0
+        feats[i, 1] = math.sin(angle_h)
+        feats[i, 2] = math.cos(angle_h)
+        feats[i, 3] = sin_c
+        feats[i, 4] = cos_c
+        feats[i, 5] = h_frac
+        feats[i, 6] = preds[i] - center_value
+    return feats
+
+
+class LocalRidgeResidualCorrector:
+    """Closed form causal Ridge residual bias corrector with unpenalized intercept."""
+
+    def __init__(self, alpha: float = 30.0, max_correction: float = 1.5) -> None:
+        self.alpha = float(alpha)
+        self.max_correction = float(max_correction)
+        self.coef_: np.ndarray | None = None
+
+    def fit(self, features: np.ndarray, residuals: np.ndarray) -> bool:
+        x = np.asarray(features, dtype=float)
+        r = np.asarray(residuals, dtype=float)
+        mask = np.isfinite(r) & np.all(np.isfinite(x), axis=1)
+        x_m = x[mask]
+        r_m = r[mask]
+        if len(r_m) < 16:
+            self.coef_ = None
+            return False
+
+        d = x_m.shape[1]
+        reg = np.eye(d, dtype=float) * self.alpha
+        reg[0, 0] = 0.0  # Leave intercept unpenalized
+        lhs = x_m.T @ x_m + reg
+        rhs = x_m.T @ r_m
+        try:
+            self.coef_ = np.linalg.solve(lhs, rhs)
+            return True
+        except np.linalg.LinAlgError:
+            self.coef_ = None
+            return False
+
+    def predict(self, features: np.ndarray) -> np.ndarray:
+        x = np.asarray(features, dtype=float)
+        if self.coef_ is None or len(x) == 0:
+            return np.zeros(len(x), dtype=float)
+        raw = x @ self.coef_
+        return np.clip(raw, -self.max_correction, self.max_correction)
+
+
 def conformal_calibrate_quantiles(
     p10: np.ndarray,
     p50: np.ndarray,
@@ -503,9 +671,14 @@ class TimestralEngine:
         if "aux_temp_c" in agg.columns and agg["aux_temp_c"].notna().any():
             aux_t = _fill_array(agg["aux_temp_c"].to_numpy(), temp_fallback)
             base_t = _fill_array(agg["temp_mean"].to_numpy(), temp_fallback)
-            channels.append(aux_t)
-            # Door zone minus interior temperature delta provides leading ingress signal
-            channels.append(aux_t - base_t)
+            # Winsorize auxiliary temperature spikes (e.g. 42 C door probe blips)
+            q02, q98 = np.percentile(aux_t, [2.0, 98.0])
+            aux_clean = np.clip(aux_t, q02, q98)
+            channels.append(aux_clean)
+            # Include delta only when aux measures comparable room air (skip coil frost probes)
+            raw_delta = aux_clean - base_t
+            if abs(float(np.median(raw_delta))) <= 15.0:
+                channels.append(np.clip(raw_delta, -5.0, 10.0))
         if "aux_power" in agg.columns and agg["aux_power"].notna().any():
             channels.append(_fill_array(agg["aux_power"].to_numpy(), 0.0))
         return np.vstack(channels).astype(np.float32)
@@ -581,6 +754,18 @@ class TimestralEngine:
             known_parts.append(known_cov_weather)
         if calendar_cov is not None:
             known_parts.append(calendar_cov)
+        if use_calendar_covariates:
+            cycle_period, last_peak_idx = detect_causal_equipment_cycle(
+                hist_temp, step_minutes=resolved_step
+            )
+            if cycle_period is not None and last_peak_idx is not None:
+                known_parts.append(
+                    _build_cycle_covariates(
+                        total_length=len(all_ts),
+                        period_steps=cycle_period,
+                        last_peak_idx=last_peak_idx,
+                    )
+                )
         known_cov_combined = (
             np.vstack(known_parts).astype(np.float32) if known_parts else None
         )

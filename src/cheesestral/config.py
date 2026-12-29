@@ -27,6 +27,7 @@ DEFAULT_DB_PATH: Path = DATA_DIR / "cheesestral.db"
 
 DEFAULT_TIMESTRAL_MODEL_ID: str = "mistralai/Timestral-28M"
 LIGHTWEIGHT_TIMESTRAL_MODEL_ID: str = "mistralai/Timestral-5M"
+LARGE_TIMESTRAL_MODEL_ID: str = "mistralai/Timestral-123M"
 FALLBACK_TIMESTRAL_MODEL_ID: str = "mistralai/Timestral-5M"
 
 ZENODO_RECORD_ID: str = "15130001"

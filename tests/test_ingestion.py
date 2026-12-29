@@ -12,6 +12,7 @@ from cheesestral.config import (
     DEFAULT_CAVE_MAP,
     DEFAULT_TIMESTRAL_MODEL_ID,
     FALLBACK_TIMESTRAL_MODEL_ID,
+    LARGE_TIMESTRAL_MODEL_ID,
     LIGHTWEIGHT_TIMESTRAL_MODEL_ID,
     SAMPLE_DATA_DIR,
     SAMPLE_RIND_PHOTOS_DIR,
@@ -76,10 +77,14 @@ def test_hospital_ahu03_independent_dataset_and_real_valve_channel() -> None:
     # Real Cold_Valve2 duty is present while humidifier_on stays honestly None.
     assert all(p.compressor_on is not None and 0.0 <= p.compressor_on <= 1.0 for p in points)
     assert all(p.humidifier_on is None for p in points)
-    assert all(p.aux_temp_c is None for p in points)
+    assert all(p.aux_temp_c is not None for p in points)
     assert all(p.aux_power is not None and 0.0 <= p.aux_power <= 1.0 for p in points)
     assert all(p.compressor_amps is None for p in points)
     assert any(p.aux_power > 0.0 for p in points)
+    ahu_csv = pd.read_csv(ZENODO_HVAC_DIR / "ahu03_binned_240.csv")
+    assert "frost_temp" in ahu_csv.columns
+    assert "fresh_damper" in ahu_csv.columns
+    assert LARGE_TIMESTRAL_MODEL_ID == "mistralai/Timestral-123M"
 
     hohenheim_cfg = DEFAULT_CAVE_MAP["hohenheim-cold-room"]
     assert hohenheim_cfg.dataset_source != cave.dataset_source

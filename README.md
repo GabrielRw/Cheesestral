@@ -12,7 +12,7 @@ Every core workflow executes offline on commodity CPU hardware inside rural crea
 
 | Icon | Model | Role in Cheesestral | Weights / Links |
 | :--- | :--- | :--- | :--- |
-| <img src="assets/models/timestral_icon.svg" alt="Mistral Timestral icon" width="64" height="64"> | **Mistral Timestral** (`Timestral-28M` default, `Timestral-5M` lightweight) | Core zero shot probabilistic climate and CT current forecasting on local CPU | [Timestral collection](https://huggingface.co/collections/mistralai/timestral) |
+| <img src="assets/models/timestral_icon.svg" alt="Mistral Timestral icon" width="64" height="64"> | **Mistral Timestral** (`Timestral-28M` default, `Timestral-5M` lightweight, `Timestral-123M` high accuracy; all 3 cached offline) | Core zero shot probabilistic climate and CT current forecasting on local CPU | [Timestral collection](https://huggingface.co/collections/mistralai/timestral) |
 | <img src="assets/models/pixtral_icon.svg" alt="Mistral Pixtral 12B icon" width="64" height="64"> | **Mistral Pixtral 12B** (optional addon, `mistralai/Pixtral-12B-2409` or Mistral API, plus offline CV fallback) | Comparative visual rind and aging log inspection | [Pixtral 12B](https://huggingface.co/mistralai/Pixtral-12B-2409) |
 
 Model icons sourced from official Mistral AI brand assets (`https://mistral.ai/fr/brand/`).
@@ -26,8 +26,8 @@ Model icons sourced from official Mistral AI brand assets (`https://mistral.ai/f
 
 Cheesestral separates its deterministic local CPU core from the optional multimodal visual inspection layer.
 
-1. Local CPU forecasting core (`mistralai/Timestral-28M` default, `mistralai/Timestral-5M` lightweight option): ingests raw unscaled telemetry from three independent real world datasets (an artisan cheese factory WIP cold room, the Hohenheim cold storage room, and a hospital air handling unit), plus Govee CSV, Inkbird CSV, Zenodo semicolon CSV, or generic CSV and JSON exports. Runs offline (`local_files_only=True`) with up to 1,024 step context windows (`672` step rolling backtest context), cyclical calendar `known_covariates` (`sin/cos` hour of day plus day of week and workday indicators on real wall clock sites), and real auxiliary `past_covariates` already present in source files (`DP_temp` and `DP_current` on the cheese factory, door zone probes `SENSOR01` and `SENSOR02` plus door minus interior delta on Hohenheim, and `Hot_Valve2` on Hospital AHU03).
-2. Causal split conformal quantile calibration: adjusts `[P10, P90]` prediction intervals online using strictly past nonconformity residuals (`s_i = max(q10_i - y_i, y_i - q90_i)`) with zero future leakage while preserving physical ordering (`dew_point <= temperature`, `RH` in `[0, 100]`, monotonic quantiles).
+1. Local CPU forecasting core (`mistralai/Timestral-28M` default, `mistralai/Timestral-5M` lightweight, `mistralai/Timestral-123M` high accuracy): ingests raw unscaled telemetry from three independent real world datasets (an artisan cheese factory WIP cold room, the Hohenheim cold storage room, and a hospital air handling unit), plus Govee CSV, Inkbird CSV, Zenodo semicolon CSV, or generic CSV and JSON exports. Runs offline (`local_files_only=True`) with up to 1,024 step context windows (`672` step rolling backtest context), cyclical calendar `known_covariates` (`sin/cos` hour of day plus day of week and workday indicators on real wall clock sites), causal auto detected equipment cycles (`detect_causal_equipment_cycle`, recovering the 5.0 h defrost clock with zero future peeking), winsorized auxiliary `past_covariates` (`DP_temp` and `DP_current` on the cheese factory, door zone probes `SENSOR01` and `SENSOR02` on Hohenheim, and `Hot_Valve2` plus `Frost2` coil sensor on Hospital AHU03), and multi scale ensembling (`123M + 28M + 5M`).
+2. Causal split conformal quantile calibration: supports both global and horizon stratified (`near 0..8`, `mid 8..24`, `far 24..`) online calibration of `[P10, P90]` intervals using strictly past nonconformity residuals (`s_i = max(q10_i - y_i, y_i - q90_i)`) with zero future leakage while preserving physical ordering (`dew_point <= temperature`, `RH` in `[0, 100]`, monotonic quantiles). Also benchmarks an optional `LocalRidgeResidualCorrector` ablation.
 3. Early warning CUSUM anomaly detectors: combines a 2 hour rolling median smoother, causal 24 hour lagged diurnal residuals, positive one sided CUSUM, and 18 hour local slope with 96 hour trend confirmation on `compressor_drift`; commissioning offset removal (earliest 35% baseline) plus two sided CUSUM on `hygrometer_drift`; fast 5 hour anti phase hunting detection on `cooling_humidifier_conflict`; and causal lagged wall thermal modeling (`wall_thermal_factor`, `wall_thermal_lag_hours`) on `condensation_risk`.
 4. Backtest Visual Explorer: renders interactive dual panel offline SVG curves right inside the dashboard, supporting both All Windows Overview (stitched rolling curves plus grouped per window MAE bars with coverage labels) and Single Window inspection (`W1..WN` context line, origin divider, ground truth actual curve, P10 to P90 sunrise fan, Timestral 28M P50, optional Timestral 5M P50, optional Statistical Baseline P50, Out of Band Miss diamonds, and signed residual error profile bars).
 5. Compliance isolation and storage: persists telemetry (including nullable `humidity_rh`, `compressor_amps`, `aux_temp_c`, and `aux_power`), alerts, and notification delivery logs in local SQLite (`data/cheesestral.db`) with cached DDL initialization, indexed KPI aggregation queries, stateful open incident deduplication (`occurrence_count`, `last_seen_at`), and strict exclusion of simulated preview alerts from both SQLite and ReportLab HACCP PDF exports.
@@ -92,6 +92,38 @@ Key improvements: Temp MAE dropped `14.1%` (`1.666 C` to `1.430 C`, `2.5x` bette
 | Hospital AHU03 `compressor_drift` clean FPR | 25.0% | 12.5% | `conflict`, `condensation`, `hygrometer` all `0.0%` |
 | Hospital AHU03 real fault recall | 1 / 2 (50.0%) | 2 / 2 (100.0%) | Both `damper_fault` and `valve_fault` detected |
 
+## Verified Round 6 Accuracy Push (`Timestral-123M`, Causal Defrost Clock, and Horizon Conformal)
+
+All 3 Timestral sizes (`5M`, `28M`, `123M`) are cached locally for offline CPU inference. Round 6 adds strictly causal periodic cycle detection (`5.0 h` defrost clock, `rel_iqr=0.000` on `cheese-factory-wip`), auxiliary outlier winsorization (`Q02` to `Q98`), real `Frost2` coil telemetry on `hospital-ahu03` (`mean=-4.712 C`), multi scale quantile ensembling (`123M + 28M + 5M`), horizon stratified conformal calibration (`near`, `mid`, `far`), and a causal `LocalRidgeResidualCorrector` ablation (`8` rolling windows, `context_steps=672`, `horizon_steps=64`).
+
+| Site | Model / Variant | T MAE (C) | RH MAE (%) | DP MAE (C) | T Pinball | T 80% Cov | T Width (C) | Avg CPU Latency |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `cheese-factory-wip` | **Timestral 123M + Weather** | **0.419** | N/A | N/A | **0.161** | 76.6% | 0.865 | 334.4 ms |
+| `cheese-factory-wip` | Timestral 28M + Weather | 0.427 | N/A | N/A | 0.163 | N/A | **0.835** | 99.4 ms |
+| `cheese-factory-wip` | Timestral 28M + Conformal | N/A | N/A | N/A | N/A | **78.6%** | calibrated | 99.4 ms |
+| `cheese-factory-wip` | Timestral 5M + Weather | 0.469 | N/A | N/A | N/A | N/A | N/A | 30.4 ms |
+| `cheese-factory-wip` | Ensemble (`123M + 28M + 5M`) | 0.430 | N/A | N/A | 0.165 | 76.2% | N/A | N/A |
+| `cheese-factory-wip` | Horizon Conformal | N/A | N/A | N/A | 0.183 | 77.9% | calibrated | N/A |
+| `cheese-factory-wip` | Local Ridge (ablation) | 0.478 | N/A | N/A | N/A | N/A | N/A | N/A |
+| `cheese-factory-wip` | Statistical Baseline | 0.806 | N/A | N/A | 0.311 | N/A | 3.501 | 0.08 ms |
+| `hohenheim-cold-room` | **Timestral 5M + Weather** | **0.838** | 2.936 | **0.972** | **0.262** | **82.4%** | N/A | 29.5 ms |
+| `hohenheim-cold-room` | Timestral 123M + Weather | 0.980 | N/A | 1.129 | 0.310 | N/A | N/A | 304.9 ms |
+| `hohenheim-cold-room` | Timestral 28M + Weather | 1.129 | 3.119 | 1.210 | N/A | 70.7% | N/A | 98.1 ms |
+| `hohenheim-cold-room` | Timestral 28M + Conformal | N/A | 2.989 | N/A | N/A | 75.9% | calibrated | 98.1 ms |
+| `hohenheim-cold-room` | Ensemble (`123M + 28M + 5M`) | 0.959 | N/A | 1.084 | 0.300 | N/A | N/A | N/A |
+| `hohenheim-cold-room` | Horizon Conformal | N/A | **2.926** | 1.069 | N/A | N/A | calibrated | N/A |
+| `hohenheim-cold-room` | Local Ridge (ablation) | N/A | 2.935 | 1.056 | 0.300 | N/A | N/A | N/A |
+| `hohenheim-cold-room` | Statistical Baseline | 1.141 | N/A | N/A | 0.423 | N/A | 5.171 | 0.19 ms |
+| `hospital-ahu03` | **Timestral 28M (No Weather)** | **1.425** | N/A | N/A | 0.501 | 82.2% | 4.834 | 68.0 ms |
+| `hospital-ahu03` | **Timestral 28M + Conformal** | **1.401** | N/A | N/A | N/A | 81.5% | calibrated | 68.0 ms |
+| `hospital-ahu03` | Timestral 123M (No Weather) | 1.497 | **4.099** | 1.178 | N/A | N/A | N/A | 226.2 ms |
+| `hospital-ahu03` | Ensemble (`123M + 28M + 5M`) | 1.481 | N/A | 1.230 | N/A | N/A | N/A | N/A |
+| `hospital-ahu03` | Horizon Conformal | N/A | N/A | **1.170** | N/A | **80.6%** | calibrated | N/A |
+| `hospital-ahu03` | Local Ridge (ablation) | 1.693 | N/A | N/A | N/A | N/A | N/A | N/A |
+| `hospital-ahu03` | Statistical Baseline | 3.617 | N/A | N/A | 1.772 | N/A | 35.075 | 0.18 ms |
+
+Honest Round 6 takeaways: `Timestral-123M` + causal `5.0 h` defrost clock sets a new record on the real artisan cheese factory (`0.419 C` T MAE, `-48.0%` versus baseline) while `Timestral-28M` achieves the sharpest interval width (`0.835 C`) and best uncalibrated Hospital AHU03 T MAE (`1.425 C`, `-60.6%` versus baseline). `Horizon Conformal` hits `80.58%` temperature coverage on Hospital AHU03 (`0.58 pp` from the 80% target) and best RH MAE on Hohenheim (`2.926%`). `Local Ridge` residual stacking improved RH and dew point on Hohenheim but underperformed raw Timestral on temperature MAE under shifting conditions (`0.478 C` on Cheese Factory, `1.693 C` on AHU03), so it remains an ablation option rather than default. All Round 5 FPRs and lead times held (`0.0%` clean FPR on CT creep, compressor drift, conflict, and hygrometer drift; `+3.5 h` CT creep, `+4.0 h` hygrometer, `+11.5 h` condensation; `100%` real event recall across all 3 sites).
+
 ## Quick Start
 
 Create a Python 3.12 virtual environment and install Cheesestral in editable mode:
@@ -120,7 +152,7 @@ uv pip install --python .venv/bin/python -e .
 
 ### Verify Installation
 
-Run the full automated test suite (41 unit, integration, edge operations, API, CLI, compliance isolation, and prose audit tests):
+Run the full automated test suite (42 unit, integration, edge operations, API, CLI, compliance isolation, and prose audit tests):
 
 ```bash
 .venv/bin/pytest -v
@@ -161,7 +193,7 @@ Full provenance metadata is tracked in `data/downloads_manifest.json`. Raw large
 3. Stuttgart outdoor weather covariates: Open Meteo Historical Forecast API (`https://open-meteo.com/`) cached locally at `data/raw/weather_cache/hohenheim-cold-room_historical_forecast_2024-09-01_2024-09-14.json` for University of Hohenheim (`48.7124`, `9.2116`). Archive fallback supports dates prior to 2021.
 4. Hospital AHU03 Validation Unit (`hospital-ahu03`): Zenodo record 23401404 (`https://zenodo.org/records/23401404`), DOI `10.5281/zenodo.23401404`, CC BY 4.0. Raw `myData_AHU03.xlsx` extracted deterministically to `data/raw/zenodo_hvac/ahu03_binned_240.csv` with labeled Damper and Valve fault blocks, real `Cold_Valve2` duty, and real `Hot_Valve2` auxiliary valve duty. Coordinates and dates are unpublished (`has_matched_weather=false`).
 5. Real CR IDB cheese wheel ripening images: Perniciano, Zedda, Loddo, Di Ruberto, and Pes (University of Cagliari, Podda Granarolo dairy), Figshare DOI `10.6084/m9.figshare.25756239.v1`, CC BY 4.0. Real 1800x1800 Nikon D750 Day 18 (`data/sample/rind_photos/cridb_day18_wheel.jpg`) and Day 30 (`data/sample/rind_photos/cridb_day30_wheel.jpg`) wheel photographs alongside procedural sample wheels (`day1_cream_wheel.png`, `day21_aged_wheel.png`).
-6. Forecasting weights: both `mistralai/Timestral-28M` (default) and `mistralai/Timestral-5M` (lightweight) cached locally in the Hugging Face Hub cache for completely offline CPU inference.
+6. Forecasting weights: all three sizes `mistralai/Timestral-28M` (default), `mistralai/Timestral-5M` (lightweight), and `mistralai/Timestral-123M` (high accuracy) cached locally in the Hugging Face Hub cache for completely offline CPU inference.
 
 ## Brand Assets
 

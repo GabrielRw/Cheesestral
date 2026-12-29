@@ -1054,6 +1054,22 @@
       apiFetch("/api/caves"),
     ]);
     state.health = await healthRes.json();
+    if (state.health && Array.isArray(state.health.available_models)) {
+      const avail = new Set(state.health.available_models);
+      const sel = byId("backend-select");
+      const opt123 = sel.querySelector("option[value='timestral-123m']");
+      const opt5 = sel.querySelector("option[value='timestral-5m']");
+      if (opt123) opt123.disabled = !avail.has("mistralai/Timestral-123M");
+      if (opt5) opt5.disabled = !avail.has("mistralai/Timestral-5M");
+      if (state.backend === "timestral-123m" && !avail.has("mistralai/Timestral-123M")) {
+        state.backend = "auto";
+        sel.value = "auto";
+      }
+      if (state.backend === "timestral-5m" && !avail.has("mistralai/Timestral-5M")) {
+        state.backend = "auto";
+        sel.value = "auto";
+      }
+    }
     const caves = await cavesRes.json();
     if (Array.isArray(caves) && caves.length > 0) {
       state.caves = caves;
@@ -1377,7 +1393,7 @@
         }
       }
       // Run a fast initial 4 window backtest so visual explorer renders immediately
-      const runBackend = state.backend === "timestral-5m" ? "auto" : state.backend;
+      const runBackend = state.backend === "timestral-5m" || state.backend === "timestral-123m" ? "auto" : state.backend;
       const runRes = await fetch("/api/caves/" + cid + "/backtest", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1403,14 +1419,20 @@
       const cave = getCurrentCave();
       const useCovariates = hasMatchedWeather(cave) ? state.useWeatherCovariates : false;
       const isLightweight = state.backend === "timestral-5m";
+      const isLarge = state.backend === "timestral-123m";
+      const modelId = isLarge
+        ? "mistralai/Timestral-123M"
+        : isLightweight
+        ? "mistralai/Timestral-5M"
+        : null;
       const cid = encodeURIComponent(state.currentCaveId);
       const res = await apiFetch("/api/caves/" + cid + "/forecast", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           horizon_hours: state.horizonHours,
-          backend: isLightweight ? "auto" : state.backend,
-          model_id: isLightweight ? "mistralai/Timestral-5M" : null,
+          backend: isLightweight || isLarge ? "auto" : state.backend,
+          model_id: modelId,
           scenario: state.scenario,
           use_weather_covariates: useCovariates,
         }),
@@ -1454,7 +1476,7 @@
     btn.textContent = "Running Benchmark";
     try {
       const cid = encodeURIComponent(state.currentCaveId);
-      const runBackend = state.backend === "timestral-5m" ? "auto" : state.backend;
+      const runBackend = state.backend === "timestral-5m" || state.backend === "timestral-123m" ? "auto" : state.backend;
       const res = await apiFetch("/api/caves/" + cid + "/backtest", {
         method: "POST",
         headers: { "Content-Type": "application/json" },

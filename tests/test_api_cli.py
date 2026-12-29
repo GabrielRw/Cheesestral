@@ -53,6 +53,7 @@ def test_health_static_and_caves(client: TestClient) -> None:
     assert health["timestral_available"] is True
     assert health["default_model"] == "mistralai/Timestral-28M"
     assert "mistralai/Timestral-28M" in health["available_models"]
+    assert "mistralai/Timestral-123M" in health["available_models"]
     assert "mistralai/Timestral-5M" in health["available_models"]
     assert isinstance(health["offline_ready"], bool)
 
@@ -111,6 +112,7 @@ def test_telemetry_both_sites(client: TestClient) -> None:
     assert a_data["has_matched_weather"] is False
     assert len(a_data["telemetry"]) > 20
     assert len(a_data["sensors"]) == 2
+    assert a_data["sensors"][0]["aux_temp_c"] is not None
     assert a_data["weather_covariates"] == []
 
     # Weather isolation and temperature only support on real cheese-factory-wip

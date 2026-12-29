@@ -286,15 +286,19 @@ def test_real_independent_datasets_weather_and_models_cached() -> None:
     assert len(cf_weather) > 1000
     assert all(w.relative_humidity_2m is None and w.shortwave_radiation is None for w in cf_weather)
 
-    # Round 4 auxiliary channels on Hohenheim (SENSOR01/02 door zone) and Hospital AHU03 (Hot_Valve2)
+    # Round 4 auxiliary channels on Hohenheim (SENSOR01/02 door zone) and Hospital AHU03 (Hot_Valve2 + Round 6 Frost2)
     assert any(p.aux_temp_c is not None for p in hohenheim)
     assert all(p.aux_power is None for p in hohenheim)
     assert any(p.aux_power is not None for p in ahu03)
-    assert all(p.aux_temp_c is None for p in ahu03)
+    ahu_frost = [p.aux_temp_c for p in ahu03 if p.aux_temp_c is not None]
+    assert len(ahu_frost) > 500
+    assert -10.0 < float(np.median(ahu_frost)) < 0.0
 
-    from cheesestral.config import DEFAULT_TIMESTRAL_MODEL_ID
+    from cheesestral.config import DEFAULT_TIMESTRAL_MODEL_ID, LARGE_TIMESTRAL_MODEL_ID
 
     assert DEFAULT_TIMESTRAL_MODEL_ID == "mistralai/Timestral-28M"
+    assert LARGE_TIMESTRAL_MODEL_ID == "mistralai/Timestral-123M"
+    assert is_timestral_available("mistralai/Timestral-123M", local_files_only=True)
 
     # Real CR-IDB cheese wheel ripening images
     from cheesestral.vision.pixtral_addon import get_real_cridb_rind_paths
@@ -514,8 +518,12 @@ def test_round2_backtest_fields_and_api_isolation(tmp_path: Path, monkeypatch: p
     assert 0.0 <= report.dp_coverage_80_pct <= 100.0
     assert report.temp_pinball_loss >= 0.0 and report.rh_pinball_loss >= 0.0 and report.dp_pinball_loss >= 0.0
     assert report.temp_interval_width_c > 0.0 and report.rh_interval_width_pct > 0.0 and report.dp_interval_width_c > 0.0
-    assert len(report.ablations) >= 4
-    assert any("Conformal" in str(a.get("name", "")) for a in report.ablations)
+    assert len(report.ablations) >= 6
+    ablation_names = " | ".join(str(a.get("name", "")) for a in report.ablations)
+    assert "123M" in ablation_names
+    assert "Ensemble" in ablation_names
+    assert "Horizon Conformal" in ablation_names
+    assert "Local Ridge" in ablation_names
     assert set(report.clean_false_positive_rates.keys()) >= {
         "compressor_drift",
         "cooling_humidifier_conflict",
@@ -527,6 +535,18 @@ def test_round2_backtest_fields_and_api_isolation(tmp_path: Path, monkeypatch: p
     assert report.real_event_evaluation is not None
     assert report.window_traces and "ablation_5m_temp_p50" in report.window_traces[0]
     assert "ablation_28m_temp_p50" in report.window_traces[0]
+    assert "ablation_123m_temp_p50" in report.window_traces[0]
+
+    # Causal equipment cycle detector recovers Cheese Factory 5.0 h defrost clock
+    from cheesestral.forecasting import detect_causal_equipment_cycle
+
+    cf_raw = load_cave_telemetry("cheese-factory-wip", max_steps=400)
+    period_steps, last_peak = detect_causal_equipment_cycle(
+        np.array([p.temperature_c for p in cf_raw], dtype=float),
+        step_minutes=15,
+    )
+    assert period_steps is not None and 18.0 <= period_steps <= 22.0
+    assert last_peak is not None
 
     # API level simulation isolation and open incident deduplication
     from fastapi.testclient import TestClient

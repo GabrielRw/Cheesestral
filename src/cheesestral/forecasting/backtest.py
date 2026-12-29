@@ -1,24 +1,29 @@
-"""Round 4 rolling origin backtest, conformal calibration, ablations, and real events."""
+"""Round 6 rolling origin backtest with 123M, ensemble, horizon conformal, and ridge."""
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Literal, Sequence
 
 import numpy as np
 
 from cheesestral.config import (
     DEFAULT_TIMESTRAL_MODEL_ID,
+    LARGE_TIMESTRAL_MODEL_ID,
     LIGHTWEIGHT_TIMESTRAL_MODEL_ID,
     get_cave_config,
 )
 from cheesestral.forecasting.detectors import run_all_detectors
 from cheesestral.forecasting.psychrometrics import causal_ema_lag, estimate_wall_temp_c
 from cheesestral.forecasting.timestral_engine import (
+    LocalRidgeResidualCorrector,
     StatisticalBaselineForecaster,
     aggregate_cave_telemetry,
+    build_ridge_features,
     conformal_calibrate_quantiles,
+    detect_causal_equipment_cycle,
     get_shared_engine,
+    horizon_conformal_calibrate_quantiles,
     is_timestral_available,
 )
 from cheesestral.ingestion.datasets import (
@@ -111,6 +116,78 @@ def _nonconformity_scores(
     return np.maximum(lo - a, a - hi)
 
 
+def _bucket_nonconformity_update(
+    bucket_buf: dict[str, list[np.ndarray]],
+    actual: np.ndarray,
+    p10: np.ndarray,
+    p90: np.ndarray,
+) -> None:
+    n = len(actual)
+    for key, start, end in (("near", 0, min(8, n)), ("mid", min(8, n), min(24, n)), ("far", min(24, n), n)):
+        if start < end:
+            scores = _nonconformity_scores(actual[start:end], p10[start:end], p90[start:end])
+            if len(scores):
+                bucket_buf[key].append(scores)
+
+
+def _summary_from_arrays(
+    name: str,
+    model_id: str,
+    used_weather: bool,
+    avg_ms: float,
+    t_act: list[np.ndarray],
+    t_p10: list[np.ndarray],
+    t_p50: list[np.ndarray],
+    t_p90: list[np.ndarray],
+    r_act: list[np.ndarray],
+    r_p10: list[np.ndarray],
+    r_p50: list[np.ndarray],
+    r_p90: list[np.ndarray],
+    d_act: list[np.ndarray],
+    d_p10: list[np.ndarray],
+    d_p50: list[np.ndarray],
+    d_p90: list[np.ndarray],
+    conformal_calibrated: bool = False,
+) -> dict:
+    tm = _compute_metrics(
+        np.concatenate(t_act), np.concatenate(t_p10), np.concatenate(t_p50), np.concatenate(t_p90)
+    )
+    if r_act and d_act:
+        rm = _compute_metrics(
+            np.concatenate(r_act), np.concatenate(r_p10), np.concatenate(r_p50), np.concatenate(r_p90)
+        )
+        dm = _compute_metrics(
+            np.concatenate(d_act), np.concatenate(d_p10), np.concatenate(d_p50), np.concatenate(d_p90)
+        )
+    else:
+        rm = {"mae": 0.0, "rmse": 0.0, "pinball": 0.0, "coverage_80": 0.0, "width_80": 0.0}
+        dm = {"mae": 0.0, "rmse": 0.0, "pinball": 0.0, "coverage_80": 0.0, "width_80": 0.0}
+    out = {
+        "name": name,
+        "model_id": model_id,
+        "used_weather": bool(used_weather),
+        "inference_ms_avg": round(float(avg_ms), 2),
+        "temp_mae_c": round(tm["mae"], 4),
+        "temp_rmse_c": round(tm["rmse"], 4),
+        "temp_pinball_loss": round(tm["pinball"], 4),
+        "temp_coverage_80_pct": round(tm["coverage_80"], 2),
+        "temp_interval_width_c": round(tm["width_80"], 4),
+        "rh_mae_pct": round(rm["mae"], 4),
+        "rh_rmse_pct": round(rm["rmse"], 4),
+        "rh_pinball_loss": round(rm["pinball"], 4),
+        "rh_coverage_80_pct": round(rm["coverage_80"], 2),
+        "rh_interval_width_pct": round(rm["width_80"], 4),
+        "dp_mae_c": round(dm["mae"], 4),
+        "dp_rmse_c": round(dm["rmse"], 4),
+        "dp_pinball_loss": round(dm["pinball"], 4),
+        "dp_coverage_80_pct": round(dm["coverage_80"], 2),
+        "dp_interval_width_c": round(dm["width_80"], 4),
+    }
+    if conformal_calibrated:
+        out["conformal_calibrated"] = True
+    return out
+
+
 def _evaluate_ablation_variant(
     name: str,
     model_id: str | None,
@@ -126,13 +203,8 @@ def _evaluate_ablation_variant(
     horizon_hours: int,
     resolved_step: int,
     use_calendar: bool = True,
-) -> tuple[dict, dict[str, float], list[dict], dict | None]:
-    """Evaluate one model variant across identical rolling origins.
-
-    Returns (summary_dict, clean_fpr, window_traces, conformal_summary_or_None).
-    Conformal calibration is computed strictly causally: window w >= 2 uses
-    only residuals from windows 1..w-1 with zero future leakage.
-    """
+) -> tuple[dict, dict[str, float], list[dict], dict | None, dict]:
+    """Evaluate one model variant across identical rolling origins."""
     engine = get_shared_engine(model_id=model_id) if backend != "statistical" else get_shared_engine()
     baseline = StatisticalBaselineForecaster()
     use_humidity = bool(cave.has_humidity and agg["rh_mean"].notna().any())
@@ -140,8 +212,9 @@ def _evaluate_ablation_variant(
     t_act, t_p10, t_p50, t_p90 = [], [], [], []
     r_act, r_p10, r_p50, r_p90 = [], [], [], []
     d_act, d_p10, d_p50, d_p90 = [], [], [], []
+    meta_ts: list[list[datetime]] = []
+    meta_cycles: list[tuple[float | None, float]] = []
 
-    # Causal conformal arrays and score buffers
     ct_p10, ct_p90 = [], []
     cr_p10, cr_p90 = [], []
     cd_p10, cd_p90 = [], []
@@ -194,6 +267,14 @@ def _evaluate_ablation_variant(
         if pred_len == 0:
             continue
 
+        h_ts = [ts.to_pydatetime() for ts in future_slice.index[:pred_len]]
+        meta_ts.append(h_ts)
+        c_period, c_last = detect_causal_equipment_cycle(
+            np.asarray(fc.history_temp_c, dtype=float), step_minutes=resolved_step
+        )
+        phase_off = float(len(fc.history_temp_c) - c_last) if (c_period is not None and c_last is not None) else 0.0
+        meta_cycles.append((c_period, phase_off))
+
         tp10 = np.asarray(fc.temp_forecast.p10[:pred_len], dtype=float)
         tp50 = np.asarray(fc.temp_forecast.p50[:pred_len], dtype=float)
         tp90 = np.asarray(fc.temp_forecast.p90[:pred_len], dtype=float)
@@ -202,7 +283,6 @@ def _evaluate_ablation_variant(
         t_p50.append(tp50)
         t_p90.append(tp90)
 
-        # Causal split conformal calibration using strictly past windows only
         if t_scores_buf:
             c_lo, _, c_hi = conformal_calibrate_quantiles(
                 tp10, tp50, tp90, np.concatenate(t_scores_buf), alpha=0.20
@@ -223,7 +303,7 @@ def _evaluate_ablation_variant(
             "context_temp_c": _round_list(fc.history_temp_c[-ctx_tail_n:]),
             "context_rh_pct": _round_list(fc.history_rh_pct[-ctx_tail_n:]) if (use_humidity and fc.history_rh_pct) else [],
             "context_dew_point_c": _round_list(fc.history_dew_point_c[-ctx_tail_n:]) if (use_humidity and fc.history_dew_point_c) else [],
-            "horizon_timestamps": [ts.to_pydatetime().isoformat() for ts in future_slice.index[:pred_len]],
+            "horizon_timestamps": [ts.isoformat() for ts in h_ts],
             "actual_temp_c": _round_opt_list(a_t[:pred_len]),
             "actual_rh_pct": [],
             "actual_dew_point_c": [],
@@ -245,6 +325,9 @@ def _evaluate_ablation_variant(
             "ablation_5m_temp_p50": [],
             "ablation_5m_rh_p50": [],
             "ablation_5m_dp_p50": [],
+            "ablation_123m_temp_p50": [],
+            "ablation_123m_rh_p50": [],
+            "ablation_123m_dp_p50": [],
             "temp_mae_c": round(wtm["mae"], 4),
             "baseline_temp_mae_c": 0.0,
             "temp_coverage_80_pct": round(wtm["coverage_80"], 2),
@@ -329,92 +412,249 @@ def _evaluate_ablation_variant(
 
     n_win = max(1, len(t_act))
     avg_ms = round(float(np.mean(latencies)) if latencies else 0.0, 2)
-    tm = _compute_metrics(
-        np.concatenate(t_act), np.concatenate(t_p10), np.concatenate(t_p50), np.concatenate(t_p90)
+    summary = _summary_from_arrays(
+        name=name,
+        model_id=model_used_label,
+        used_weather=actually_used_weather,
+        avg_ms=avg_ms,
+        t_act=t_act,
+        t_p10=t_p10,
+        t_p50=t_p50,
+        t_p90=t_p90,
+        r_act=r_act,
+        r_p10=r_p10,
+        r_p50=r_p50,
+        r_p90=r_p90,
+        d_act=d_act,
+        d_p10=d_p10,
+        d_p50=d_p50,
+        d_p90=d_p90,
     )
-    if use_humidity and r_act and d_act:
-        rm = _compute_metrics(
-            np.concatenate(r_act), np.concatenate(r_p10), np.concatenate(r_p50), np.concatenate(r_p90)
-        )
-        dm = _compute_metrics(
-            np.concatenate(d_act), np.concatenate(d_p10), np.concatenate(d_p50), np.concatenate(d_p90)
-        )
-    else:
-        rm = {"mae": 0.0, "rmse": 0.0, "pinball": 0.0, "coverage_80": 0.0, "width_80": 0.0}
-        dm = {"mae": 0.0, "rmse": 0.0, "pinball": 0.0, "coverage_80": 0.0, "width_80": 0.0}
 
-    summary = {
-        "name": name,
-        "model_id": model_used_label,
-        "used_weather": bool(actually_used_weather),
-        "inference_ms_avg": avg_ms,
-        "temp_mae_c": round(tm["mae"], 4),
-        "temp_rmse_c": round(tm["rmse"], 4),
-        "temp_pinball_loss": round(tm["pinball"], 4),
-        "temp_coverage_80_pct": round(tm["coverage_80"], 2),
-        "temp_interval_width_c": round(tm["width_80"], 4),
-        "rh_mae_pct": round(rm["mae"], 4),
-        "rh_rmse_pct": round(rm["rmse"], 4),
-        "rh_pinball_loss": round(rm["pinball"], 4),
-        "rh_coverage_80_pct": round(rm["coverage_80"], 2),
-        "rh_interval_width_pct": round(rm["width_80"], 4),
-        "dp_mae_c": round(dm["mae"], 4),
-        "dp_rmse_c": round(dm["rmse"], 4),
-        "dp_pinball_loss": round(dm["pinball"], 4),
-        "dp_coverage_80_pct": round(dm["coverage_80"], 2),
-        "dp_interval_width_c": round(dm["width_80"], 4),
-    }
-
-    # Build causal conformal calibrated summary on windows >= 2 (or all windows if len == 1)
     conformal_summary: dict | None = None
     if len(t_act) >= 2:
-        ctm = _compute_metrics(
-            np.concatenate(t_act[1:]),
-            np.concatenate(ct_p10[1:]),
-            np.concatenate(t_p50[1:]),
-            np.concatenate(ct_p90[1:]),
+        conformal_summary = _summary_from_arrays(
+            name="Timestral 28M + Conformal",
+            model_id=model_used_label,
+            used_weather=actually_used_weather,
+            avg_ms=avg_ms,
+            t_act=t_act[1:],
+            t_p10=ct_p10[1:],
+            t_p50=t_p50[1:],
+            t_p90=ct_p90[1:],
+            r_act=r_act[1:] if r_act else [],
+            r_p10=cr_p10[1:] if r_act else [],
+            r_p50=r_p50[1:] if r_act else [],
+            r_p90=cr_p90[1:] if r_act else [],
+            d_act=d_act[1:] if d_act else [],
+            d_p10=cd_p10[1:] if d_act else [],
+            d_p50=d_p50[1:] if d_act else [],
+            d_p90=cd_p90[1:] if d_act else [],
+            conformal_calibrated=True,
         )
-        if use_humidity and r_act and d_act:
-            crm = _compute_metrics(
-                np.concatenate(r_act[1:]),
-                np.concatenate(cr_p10[1:]),
-                np.concatenate(r_p50[1:]),
-                np.concatenate(cr_p90[1:]),
-            )
-            cdm = _compute_metrics(
-                np.concatenate(d_act[1:]),
-                np.concatenate(cd_p10[1:]),
-                np.concatenate(d_p50[1:]),
-                np.concatenate(cd_p90[1:]),
-            )
-        else:
-            crm = {"mae": 0.0, "rmse": 0.0, "pinball": 0.0, "coverage_80": 0.0, "width_80": 0.0}
-            cdm = {"mae": 0.0, "rmse": 0.0, "pinball": 0.0, "coverage_80": 0.0, "width_80": 0.0}
-        conformal_summary = {
-            "name": "Timestral 28M + Conformal",
-            "model_id": model_used_label,
-            "used_weather": bool(actually_used_weather),
-            "conformal_calibrated": True,
-            "inference_ms_avg": avg_ms,
-            "temp_mae_c": round(ctm["mae"], 4),
-            "temp_rmse_c": round(ctm["rmse"], 4),
-            "temp_pinball_loss": round(ctm["pinball"], 4),
-            "temp_coverage_80_pct": round(ctm["coverage_80"], 2),
-            "temp_interval_width_c": round(ctm["width_80"], 4),
-            "rh_mae_pct": round(crm["mae"], 4),
-            "rh_rmse_pct": round(crm["rmse"], 4),
-            "rh_pinball_loss": round(crm["pinball"], 4),
-            "rh_coverage_80_pct": round(crm["coverage_80"], 2),
-            "rh_interval_width_pct": round(crm["width_80"], 4),
-            "dp_mae_c": round(cdm["mae"], 4),
-            "dp_rmse_c": round(cdm["rmse"], 4),
-            "dp_pinball_loss": round(cdm["pinball"], 4),
-            "dp_coverage_80_pct": round(cdm["coverage_80"], 2),
-            "dp_interval_width_c": round(cdm["width_80"], 4),
-        }
 
+    raw_bundle = {
+        "avg_ms": avg_ms,
+        "used_weather": actually_used_weather,
+        "model_id": model_used_label,
+        "t_act": t_act,
+        "t_p10": t_p10,
+        "t_p50": t_p50,
+        "t_p90": t_p90,
+        "r_act": r_act,
+        "r_p10": r_p10,
+        "r_p50": r_p50,
+        "r_p90": r_p90,
+        "d_act": d_act,
+        "d_p10": d_p10,
+        "d_p50": d_p50,
+        "d_p90": d_p90,
+        "timestamps": meta_ts,
+        "cycles": meta_cycles,
+    }
     fpr = {cat: round((cnt / n_win) * 100.0, 2) for cat, cnt in fp_counts.items()}
-    return summary, fpr, traces, conformal_summary
+    return summary, fpr, traces, conformal_summary, raw_bundle
+
+
+def _build_ensemble_and_postproc(
+    bundles: list[dict],
+    cave: CaveConfig,
+) -> tuple[dict | None, dict | None, dict | None]:
+    """Compute equal weight multi scale ensemble, horizon conformal, and ridge ablations."""
+    if not bundles:
+        return None, None, None
+
+    n_win = len(bundles[0]["t_act"])
+    has_rh = bool(bundles[0]["r_act"])
+    used_w = any(b["used_weather"] for b in bundles)
+    total_ms = sum(b["avg_ms"] for b in bundles)
+
+    def _avg_list(key: str) -> list[np.ndarray]:
+        out: list[np.ndarray] = []
+        for i in range(n_win):
+            stacked = np.stack([b[key][i] for b in bundles], axis=0)
+            out.append(np.mean(stacked, axis=0))
+        return out
+
+    t_act = bundles[0]["t_act"]
+    r_act = bundles[0]["r_act"]
+    d_act = bundles[0]["d_act"]
+    et10, et50, et90 = _avg_list("t_p10"), _avg_list("t_p50"), _avg_list("t_p90")
+    er10 = _avg_list("r_p10") if has_rh else []
+    er50 = _avg_list("r_p50") if has_rh else []
+    er90 = _avg_list("r_p90") if has_rh else []
+    ed10 = _avg_list("d_p10") if has_rh else []
+    ed50 = _avg_list("d_p50") if has_rh else []
+    ed90 = _avg_list("d_p90") if has_rh else []
+
+    ens_summary = _summary_from_arrays(
+        name="Timestral Ensemble (123M + 28M + 5M)" if len(bundles) >= 3 else "Timestral Ensemble",
+        model_id="ensemble(" + ",".join(b["model_id"].split("/")[-1] for b in bundles) + ")",
+        used_weather=used_w,
+        avg_ms=total_ms,
+        t_act=t_act,
+        t_p10=et10,
+        t_p50=et50,
+        t_p90=et90,
+        r_act=r_act,
+        r_p10=er10,
+        r_p50=er50,
+        r_p90=er90,
+        d_act=d_act,
+        d_p10=ed10,
+        d_p50=ed50,
+        d_p90=ed90,
+    ) if len(bundles) >= 2 else None
+
+    if n_win < 2:
+        return ens_summary, None, None
+
+    # Causal horizon stratified conformal calibration on ensemble (windows 1..w-1)
+    bt: dict[str, list[np.ndarray]] = {"near": [], "mid": [], "far": []}
+    br: dict[str, list[np.ndarray]] = {"near": [], "mid": [], "far": []}
+    bd: dict[str, list[np.ndarray]] = {"near": [], "mid": [], "far": []}
+    ht10, ht90, hr10, hr90, hd10, hd90 = [], [], [], [], [], []
+
+    # Causal online local Ridge residual bias corrector on ensemble
+    ridge_t_feats: list[np.ndarray] = []
+    ridge_t_res: list[np.ndarray] = []
+    rt10, rt50, rt90 = [], [], []
+    ridge_r_feats: list[np.ndarray] = []
+    ridge_r_res: list[np.ndarray] = []
+    rr10, rr50, rr90 = [], [], []
+    ridge_d_feats: list[np.ndarray] = []
+    ridge_d_res: list[np.ndarray] = []
+    rd10, rd50, rd90 = [], [], []
+
+    ts_list = bundles[0]["timestamps"]
+    cy_list = bundles[0]["cycles"]
+    dp_center = 10.0
+
+    for i in range(n_win):
+        # 1. Horizon stratified conformal
+        c_lo, _, c_hi = horizon_conformal_calibrate_quantiles(
+            et10[i], et50[i], et90[i], {k: np.concatenate(v) if v else np.array([]) for k, v in bt.items()}, alpha=0.20
+        )
+        ht10.append(c_lo)
+        ht90.append(c_hi)
+        _bucket_nonconformity_update(bt, t_act[i], et10[i], et90[i])
+
+        # 2. Local Ridge bias shift
+        c_period, phase_off = cy_list[i]
+        ft = build_ridge_features(ts_list[i], et50[i], cave.target_temp_c, c_period, phase_off)
+        corr_t = LocalRidgeResidualCorrector(alpha=30.0, max_correction=1.5)
+        if ridge_t_feats and corr_t.fit(np.vstack(ridge_t_feats), np.concatenate(ridge_t_res)):
+            shift_t = corr_t.predict(ft)
+        else:
+            shift_t = np.zeros(len(et50[i]), dtype=float)
+        rt10.append(et10[i] + shift_t)
+        rt50.append(et50[i] + shift_t)
+        rt90.append(et90[i] + shift_t)
+        ridge_t_feats.append(ft)
+        ridge_t_res.append(t_act[i] - et50[i])
+
+        if has_rh:
+            rc_lo, _, rc_hi = horizon_conformal_calibrate_quantiles(
+                er10[i], er50[i], er90[i],
+                {k: np.concatenate(v) if v else np.array([]) for k, v in br.items()},
+                alpha=0.20, clip_min=0.0, clip_max=100.0,
+            )
+            hr10.append(rc_lo)
+            hr90.append(rc_hi)
+            _bucket_nonconformity_update(br, r_act[i], er10[i], er90[i])
+
+            dc_lo, _, dc_hi = horizon_conformal_calibrate_quantiles(
+                ed10[i], ed50[i], ed90[i],
+                {k: np.concatenate(v) if v else np.array([]) for k, v in bd.items()},
+                alpha=0.20,
+            )
+            hd10.append(np.minimum(dc_lo, c_lo))
+            hd90.append(np.minimum(dc_hi, c_hi))
+            _bucket_nonconformity_update(bd, d_act[i], ed10[i], ed90[i])
+
+            fr = build_ridge_features(ts_list[i], er50[i], cave.target_rh_pct, c_period, phase_off)
+            corr_r = LocalRidgeResidualCorrector(alpha=30.0, max_correction=8.0)
+            if ridge_r_feats and corr_r.fit(np.vstack(ridge_r_feats), np.concatenate(ridge_r_res)):
+                shift_r = corr_r.predict(fr)
+            else:
+                shift_r = np.zeros(len(er50[i]), dtype=float)
+            rr10.append(np.clip(er10[i] + shift_r, 0.0, 100.0))
+            rr50.append(np.clip(er50[i] + shift_r, 0.0, 100.0))
+            rr90.append(np.clip(er90[i] + shift_r, 0.0, 100.0))
+            ridge_r_feats.append(fr)
+            ridge_r_res.append(r_act[i] - er50[i])
+
+            fd = build_ridge_features(ts_list[i], ed50[i], dp_center, c_period, phase_off)
+            corr_d = LocalRidgeResidualCorrector(alpha=30.0, max_correction=2.0)
+            if ridge_d_feats and corr_d.fit(np.vstack(ridge_d_feats), np.concatenate(ridge_d_res)):
+                shift_d = corr_d.predict(fd)
+            else:
+                shift_d = np.zeros(len(ed50[i]), dtype=float)
+            rd10.append(np.minimum(ed10[i] + shift_d, rt10[-1]))
+            rd50.append(np.minimum(ed50[i] + shift_d, rt50[-1]))
+            rd90.append(np.minimum(ed90[i] + shift_d, rt90[-1]))
+            ridge_d_feats.append(fd)
+            ridge_d_res.append(d_act[i] - ed50[i])
+
+    hc_summary = _summary_from_arrays(
+        name="Timestral + Horizon Conformal",
+        model_id="ensemble_horizon_conformal",
+        used_weather=used_w,
+        avg_ms=total_ms,
+        t_act=t_act[1:],
+        t_p10=ht10[1:],
+        t_p50=et50[1:],
+        t_p90=ht90[1:],
+        r_act=r_act[1:] if has_rh else [],
+        r_p10=hr10[1:] if has_rh else [],
+        r_p50=er50[1:] if has_rh else [],
+        r_p90=hr90[1:] if has_rh else [],
+        d_act=d_act[1:] if has_rh else [],
+        d_p10=hd10[1:] if has_rh else [],
+        d_p50=ed50[1:] if has_rh else [],
+        d_p90=hd90[1:] if has_rh else [],
+        conformal_calibrated=True,
+    )
+
+    ridge_summary = _summary_from_arrays(
+        name="Timestral + Local Ridge",
+        model_id="ensemble_local_ridge",
+        used_weather=used_w,
+        avg_ms=total_ms,
+        t_act=t_act[1:],
+        t_p10=rt10[1:],
+        t_p50=rt50[1:],
+        t_p90=rt90[1:],
+        r_act=r_act[1:] if has_rh else [],
+        r_p10=rr10[1:] if has_rh else [],
+        r_p50=rr50[1:] if has_rh else [],
+        r_p90=rr90[1:] if has_rh else [],
+        d_act=d_act[1:] if has_rh else [],
+        d_p10=rd10[1:] if has_rh else [],
+        d_p50=rd50[1:] if has_rh else [],
+        d_p90=rd90[1:] if has_rh else [],
+    )
+    return ens_summary, hc_summary, ridge_summary
 
 
 def _replay_incipient_fault_scenarios(
@@ -567,7 +807,6 @@ def _replay_incipient_fault_scenarios(
             if len(breached):
                 t_breach = breached.index[0].to_pydatetime()
         elif expected_cat == "compressor_current_anomaly":
-            # Require two consecutive steps above ceiling to exclude single defrost blips
             f_agg, _ = aggregate_cave_telemetry(faulty, step_minutes=resolved_step)
             post = f_agg.iloc[local_onset:]
             above = (post["temp_mean"] > upper_temp_limit).to_numpy(dtype=bool)
@@ -586,7 +825,6 @@ def _replay_incipient_fault_scenarios(
             for p in faulty:
                 if p.humidity_rh is not None:
                     by_ts.setdefault(p.timestamp, []).append((p.sensor_id, p.humidity_rh))
-            # Breach measured as incremental shift >= 7.0% RH past commissioning offset
             cal_n = max(24, int(len(slice_ts) * 0.35))
             early_offsets: list[float] = []
             target_sid = sorted({p.sensor_id for p in faulty})[-1]
@@ -710,9 +948,6 @@ def _evaluate_real_events(
     )
     if has_dual_valves:
         cold_all = agg["compressor_on"].to_numpy(dtype=float)
-        hot_all = agg["aux_power"].to_numpy(dtype=float)
-        temp_all = agg["temp_mean"].to_numpy(dtype=float)
-        # Baseline valve demand during normal operation
         finite_cold = cold_all[np.isfinite(cold_all)]
         base_cold_p75 = float(np.percentile(finite_cold, 75)) if len(finite_cold) else 0.5
         base_cold_med = float(np.median(finite_cold)) if len(finite_cold) else 0.2
@@ -775,7 +1010,6 @@ def _evaluate_real_events(
             max_r_resid = float(np.nanmax(np.abs(actual_r - pred_r))) if pred_len else 0.0
             rh_flagged = max_r_resid >= r_thresh
 
-        # Real dual valve actuator cooling gain mismatch check (e.g. AHU03 valve_fault)
         actuator_mismatch = False
         if has_dual_valves and len(ev_rows) >= 4:
             ev_cold = ev_rows["compressor_on"].to_numpy(dtype=float)
@@ -784,7 +1018,6 @@ def _evaluate_real_events(
             both_active = float(np.nanmean((ev_cold > 0.15) & (ev_hot > 0.15)))
             cold_mean = float(np.nanmean(ev_cold))
             temp_change = float(np.nanmean(ev_temp[-3:]) - np.nanmean(ev_temp[:3])) if len(ev_temp) >= 6 else 0.0
-            # High cooling valve demand relative to baseline without cooling response, or simultaneous fighting
             actuator_mismatch = bool(
                 both_active >= 0.25
                 or (cold_mean > max(0.30, base_cold_p75, base_cold_med * 1.5) and temp_change >= -0.3)
@@ -833,7 +1066,7 @@ def run_rolling_backtest(
     evaluate_ablations: bool = True,
     evaluate_real_events: bool = True,
 ) -> BacktestReport:
-    """Run leak free rolling origin backtest with 28M default, conformal, and traces."""
+    """Run leak free rolling origin backtest with 123M, ensemble, conformal, and ridge."""
     cave_cfg = get_cave_config(cave) if isinstance(cave, str) else cave
     points = (
         list(telemetry)
@@ -854,7 +1087,6 @@ def run_rolling_backtest(
         raise ValueError("Insufficient telemetry steps for rolling origin backtest.")
 
     eff_horizon = min(horizon_steps, max(4, total_steps // 6))
-    # Adapt context safely on shorter series so all requested windows fit
     eff_context = min(context_steps, max(192, total_steps - eff_horizon * 2))
     eff_context = min(eff_context, max(8, total_steps - eff_horizon - 1))
     max_origin = total_steps - eff_horizon
@@ -882,7 +1114,7 @@ def run_rolling_backtest(
         else "Statistical Baseline"
     )
 
-    primary_summary, primary_fpr, primary_traces, primary_conformal = _evaluate_ablation_variant(
+    primary_summary, primary_fpr, primary_traces, primary_conformal, primary_bundle = _evaluate_ablation_variant(
         name=primary_name,
         model_id=primary_model_id,
         backend=backend,
@@ -899,7 +1131,7 @@ def run_rolling_backtest(
         use_calendar=True,
     )
 
-    baseline_summary, _, baseline_traces, _ = _evaluate_ablation_variant(
+    baseline_summary, _, baseline_traces, _, _ = _evaluate_ablation_variant(
         name="Statistical Baseline",
         model_id=None,
         backend="statistical",
@@ -916,7 +1148,6 @@ def run_rolling_backtest(
         use_calendar=False,
     )
 
-    # Merge baseline trajectories and errors into primary window traces
     for pt, bt in zip(primary_traces, baseline_traces):
         pt["baseline_temp_p50"] = bt["timestral_temp_p50"]
         pt["baseline_rh_p50"] = bt["timestral_rh_p50"]
@@ -928,18 +1159,54 @@ def run_rolling_backtest(
             pt["ablation_28m_temp_p50"] = pt["timestral_temp_p50"]
             pt["ablation_28m_rh_p50"] = pt["timestral_rh_p50"]
             pt["ablation_28m_dp_p50"] = pt["timestral_dp_p50"]
+        elif primary_model_id == LARGE_TIMESTRAL_MODEL_ID and backend != "statistical":
+            pt["ablation_123m_temp_p50"] = pt["timestral_temp_p50"]
+            pt["ablation_123m_rh_p50"] = pt["timestral_rh_p50"]
+            pt["ablation_123m_dp_p50"] = pt["timestral_dp_p50"]
 
     ablations: list[dict] = []
+    ensemble_bundles: list[dict] = []
     if evaluate_ablations:
-        # 1. Timestral 28M (Weather when available)
+        # 1. Timestral 123M
+        if is_timestral_available(LARGE_TIMESTRAL_MODEL_ID, local_files_only=True):
+            if primary_model_id == LARGE_TIMESTRAL_MODEL_ID and backend != "statistical":
+                ablations.append(primary_summary)
+                ensemble_bundles.append(primary_bundle)
+            else:
+                label_123 = "Timestral 123M + Weather" if primary_use_weather else "Timestral 123M (No Weather)"
+                sum_123, _, traces_123, _, bundle_123 = _evaluate_ablation_variant(
+                    name=label_123,
+                    model_id=LARGE_TIMESTRAL_MODEL_ID,
+                    backend="timestral",
+                    use_weather=primary_use_weather,
+                    cave=cave_cfg,
+                    sorted_pts=sorted_pts,
+                    weather_sorted=weather_sorted,
+                    agg=agg,
+                    origins=origins,
+                    eff_context=eff_context,
+                    eff_horizon=eff_horizon,
+                    horizon_hours=horizon_hours,
+                    resolved_step=resolved_step,
+                    use_calendar=True,
+                )
+                ablations.append(sum_123)
+                ensemble_bundles.append(bundle_123)
+                for pt, t123 in zip(primary_traces, traces_123):
+                    pt["ablation_123m_temp_p50"] = t123["timestral_temp_p50"]
+                    pt["ablation_123m_rh_p50"] = t123["timestral_rh_p50"]
+                    pt["ablation_123m_dp_p50"] = t123["timestral_dp_p50"]
+
+        # 2. Timestral 28M + Conformal
         if is_timestral_available(DEFAULT_TIMESTRAL_MODEL_ID, local_files_only=True):
             if primary_model_id == DEFAULT_TIMESTRAL_MODEL_ID and backend != "statistical":
                 ablations.append(primary_summary)
                 if primary_conformal is not None:
                     ablations.append(primary_conformal)
+                ensemble_bundles.append(primary_bundle)
             else:
                 label_28m = "Timestral 28M + Weather" if primary_use_weather else "Timestral 28M (No Weather)"
-                sum_28m, _, traces_28m, conf_28m = _evaluate_ablation_variant(
+                sum_28m, _, traces_28m, conf_28m, bundle_28m = _evaluate_ablation_variant(
                     name=label_28m,
                     model_id=DEFAULT_TIMESTRAL_MODEL_ID,
                     backend="timestral",
@@ -958,14 +1225,15 @@ def run_rolling_backtest(
                 ablations.append(sum_28m)
                 if conf_28m is not None:
                     ablations.append(conf_28m)
+                ensemble_bundles.append(bundle_28m)
                 for pt, t28 in zip(primary_traces, traces_28m):
                     pt["ablation_28m_temp_p50"] = t28["timestral_temp_p50"]
                     pt["ablation_28m_rh_p50"] = t28["timestral_rh_p50"]
                     pt["ablation_28m_dp_p50"] = t28["timestral_dp_p50"]
 
-        # 2. Timestral 5M + Weather (when matched weather exists)
+        # 3. Timestral 5M + Weather (when matched weather exists)
         if primary_use_weather and is_timestral_available(LIGHTWEIGHT_TIMESTRAL_MODEL_ID, local_files_only=True):
-            sum_5m_w, _, traces_5m_w, _ = _evaluate_ablation_variant(
+            sum_5m_w, _, traces_5m_w, _, bundle_5m_w = _evaluate_ablation_variant(
                 name="Timestral 5M + Weather",
                 model_id=LIGHTWEIGHT_TIMESTRAL_MODEL_ID,
                 backend="timestral",
@@ -982,14 +1250,15 @@ def run_rolling_backtest(
                 use_calendar=True,
             )
             ablations.append(sum_5m_w)
+            ensemble_bundles.append(bundle_5m_w)
             for pt, t5 in zip(primary_traces, traces_5m_w):
                 pt["ablation_5m_temp_p50"] = t5["timestral_temp_p50"]
                 pt["ablation_5m_rh_p50"] = t5["timestral_rh_p50"]
                 pt["ablation_5m_dp_p50"] = t5["timestral_dp_p50"]
 
-        # 3. Timestral 5M (No Weather)
+        # 4. Timestral 5M (No Weather)
         if is_timestral_available(LIGHTWEIGHT_TIMESTRAL_MODEL_ID, local_files_only=True):
-            sum_5m_nw, _, traces_5m_nw, _ = _evaluate_ablation_variant(
+            sum_5m_nw, _, traces_5m_nw, _, bundle_5m_nw = _evaluate_ablation_variant(
                 name="Timestral 5M (No Weather)",
                 model_id=LIGHTWEIGHT_TIMESTRAL_MODEL_ID,
                 backend="timestral",
@@ -1007,12 +1276,22 @@ def run_rolling_backtest(
             )
             ablations.append(sum_5m_nw)
             if not primary_use_weather:
+                ensemble_bundles.append(bundle_5m_nw)
                 for pt, t5 in zip(primary_traces, traces_5m_nw):
                     pt["ablation_5m_temp_p50"] = t5["timestral_temp_p50"]
                     pt["ablation_5m_rh_p50"] = t5["timestral_rh_p50"]
                     pt["ablation_5m_dp_p50"] = t5["timestral_dp_p50"]
 
-        # 4. Statistical Baseline
+        # 5. Multi scale Ensemble + Horizon Conformal + Local Ridge
+        ens_sum, hc_sum, ridge_sum = _build_ensemble_and_postproc(ensemble_bundles, cave_cfg)
+        if ens_sum is not None:
+            ablations.append(ens_sum)
+        if hc_sum is not None:
+            ablations.append(hc_sum)
+        if ridge_sum is not None:
+            ablations.append(ridge_sum)
+
+        # 6. Statistical Baseline
         ablations.append(baseline_summary)
 
     engine = get_shared_engine(model_id=primary_model_id)
