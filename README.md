@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/social_preview.png" alt="Cheesestral overview banner" width="840">
+  <img src="assets/cheesestral_banner.png" alt="Cheesestral overview banner" width="840">
 </p>
 
 <p align="center">
