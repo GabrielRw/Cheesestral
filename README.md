@@ -19,6 +19,17 @@
 
 Every core workflow executes offline on commodity CPU hardware inside rural creamery cellars with zero external CDN dependencies and zero required cloud accounts. Full project research, dataset surveys, and scientific iteration history live in [docs/RESEARCH.md](docs/RESEARCH.md).
 
+## What Does Cheesestral Actually Do? (In Plain English)
+
+Making great aged cheese (like Comté, Brie, or Tomme) takes weeks or months inside a cool, very humid room called an aging cave (usually around `10` to `15 °C` and `85%` to `95%` humidity). If the cooling unit starts wearing out on a Friday night, someone leaves a door cracked open, moisture drips from the ceiling, or a cheap humidity sensor silently drifts off by `10%`, an entire room worth tens of thousands of euros of cheese can crack, spoil, or grow the wrong mold.
+
+Cheesestral acts like a smart early warning guard that runs completely offline on a small computer right inside the creamery (no cloud bill, and it keeps working even when rural basement internet drops):
+
+* **Looks ahead 24 hours:** Reads the room's temperature and humidity sensors plus local outside weather forecasts to predict where the cave is heading before trouble happens.
+* **Catches silent failures early:** Warns cheesemakers hours or days ahead if a compressor is slowly losing strength, a cooling unit and humidifier are fighting each other, condensation is about to drip on the racks, or one probe is drifting away from the others.
+* **Fills sensor blackouts safely:** If a wireless battery dies for a few hours, it estimates what happened during the gap for diagnostics while keeping the official food safety log raw and untouched.
+* **Replaces paper clipboards:** Turns continuous sensor logs and alert notes into clean HACCP food safety PDF reports ready for health inspections.
+
 ## Dashboard Preview
 
 All three screenshots below were captured locally from the offline 4 tab dashboard running on `Hohenheim Cold Storage Room` (zero CDNs, zero cloud calls).
