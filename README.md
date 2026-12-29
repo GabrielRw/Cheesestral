@@ -4,6 +4,7 @@
 
 <p align="center">
   <a href="https://huggingface.co/collections/mistralai/timestral"><img src="https://img.shields.io/badge/Timestral-5M%20%C2%B7%2028M%20%C2%B7%20123M-FF7000" alt="Timestral models"></a>
+  <a href="https://github.com/GabrielRw/timestral-ops"><img src="https://img.shields.io/badge/timestral--ops-Imputation%20%C2%B7%20Tagging-0082E6" alt="timestral-ops extension"></a>
   <a href="https://huggingface.co/mistralai/Pixtral-12B-2409"><img src="https://img.shields.io/badge/Pixtral-12B%20Addon-009966" alt="Pixtral 12B addon"></a>
   <a href="tests/"><img src="https://img.shields.io/badge/Tests-47%20passing-2EA44F?logo=github" alt="Tests passing"></a>
   <img src="https://img.shields.io/badge/python-%3E%3D3.10-007EC6?logo=python&logoColor=white" alt="Python version">
@@ -12,16 +13,17 @@
 </p>
 
 <p align="center">
-  Local first cheese cave and cold storage intelligence engine powered by <strong>Mistral Timestral</strong> (zero shot probabilistic time series forecasting) with an optional <strong>Pixtral 12B</strong> visual rind and aging log addon.
+  Local first cheese cave and cold storage intelligence engine powered by <strong>Mistral Timestral</strong> (zero shot probabilistic time series forecasting), optional <a href="https://github.com/GabrielRw/timestral-ops"><strong>timestral-ops</strong></a> (bidirectional outage imputation and few shot event tagging), and an optional <strong>Pixtral 12B</strong> visual rind and aging log addon.
 </p>
 
 Every core workflow executes offline on commodity CPU hardware inside rural creamery cellars with zero external CDN dependencies and zero required cloud accounts. Full project research, dataset surveys, and scientific iteration history live in [docs/RESEARCH.md](docs/RESEARCH.md).
 
-## Models Used
+## Models and Extensions Used
 
-| Icon | Model | Role in Cheesestral | Weights / Links |
+| Icon | Model / Extension | Role in Cheesestral | Weights / Links |
 | :--- | :--- | :--- | :--- |
 | <img src="assets/models/timestral_icon.svg" alt="Mistral Timestral icon" width="64" height="64"> | **Mistral Timestral** (`Timestral-28M` default, `Timestral-5M` lightweight, `Timestral-123M` high accuracy; all 3 cached offline) | Core zero shot probabilistic climate and CT current forecasting on local CPU | [Timestral collection](https://huggingface.co/collections/mistralai/timestral) |
+| <img src="assets/models/timestral_icon.svg" alt="timestral-ops extension icon" width="64" height="64"> | **`timestral-ops`** (optional Apache 2.0 extension, zero extra weights) | Zero shot bidirectional outage imputation and closed form few shot operator event tagging reusing the same cached Timestral weights | [GabrielRw/timestral-ops](https://github.com/GabrielRw/timestral-ops) |
 | <img src="assets/models/pixtral_icon.svg" alt="Mistral Pixtral 12B icon" width="64" height="64"> | **Mistral Pixtral 12B** (optional addon, `mistralai/Pixtral-12B-2409` or Mistral API, plus offline CV fallback) | Comparative visual rind and aging log inspection | [Pixtral 12B](https://huggingface.co/mistralai/Pixtral-12B-2409) |
 
 Model icons sourced from official Mistral AI brand assets (`https://mistral.ai/fr/brand/`).
@@ -44,6 +46,7 @@ Cheesestral separates its deterministic local CPU core from the optional multimo
 7. Upstream CT clamp compressor current diagnostics: reads real measured `compressor_amps` from `WIP_current` on `cheese-factory-wip` (`rated_compressor_amps=16.0`) inside `detect_compressor_current_anomaly`, catching dead compressors (`0.0 A` with rising temperature), locked rotor overcurrent, and sustained amperage creep (`+3.5 h` verified pre breach lead time and `0.0%` clean FPR across both 4 and 8 rolling windows).
 8. Offline outbound alerting (`AlertDispatcher`): supports `LocalRelayChannel` (GPIO, sysfs, or dry run buzzer relay), pure Python AT command `GsmSmsChannel`, `SmtpEmailChannel` (STARTTLS), and `WebhookChannel` (ntfy, Pushover, or Slack). Hard blocks `simulated=True` alerts (`blocked_simulated`), enforces cooldown suppression, enforces quiet hours while allowing `critical` alerts to bypass, and escalates unacknowledged critical alerts prioritizing SMS and local relay.
 9. Optional Pixtral 12B visual rind and aging log layer: accepts sentinel camera, phone flip snapshot, and robot arm capture modes. Supports `local_openai`, `mistral_api`, or `offline_cv` tested directly on real CR IDB Podda Granarolo ripening wheels (Day 18 versus Day 30).
+10. Optional `timestral-ops` extension (`src/cheesestral/forecasting/icl.py`): provides diagnostic zero shot bidirectional outage reconstruction (`TimestralImputer`) and advisory closed form few shot operator event tagging (`TimestralClassifier`) reusing the exact already loaded Timestral model in memory, keeping raw SQLite telemetry and ReportLab HACCP PDF exports strictly untouched.
 
 ## Verified Round 4 Unscaled Benchmarks (Before vs After Round 3)
 
@@ -149,6 +152,8 @@ Create a Python 3.12 virtual environment and install Cheesestral in editable mod
 ```bash
 uv venv --python 3.12 .venv
 uv pip install --python .venv/bin/python -e .
+# Optional outage imputation and few shot event tagging via timestral-ops:
+uv pip install --python .venv/bin/python -e ".[ops]"
 ```
 
 ### CLI Commands
@@ -172,7 +177,7 @@ uv pip install --python .venv/bin/python -e .
 
 ### Verify Installation
 
-Run the full automated test suite (47 unit, integration, ICL, edge operations, API, CLI, compliance isolation, and prose audit tests):
+Run the full automated test suite (47 unit, integration, Timestral Ops, edge operations, API, CLI, compliance isolation, and prose audit tests):
 
 ```bash
 .venv/bin/pytest -v
@@ -191,7 +196,7 @@ src/cheesestral/
   config.py          Central filesystem paths, Timestral 28M default, site specs
   schemas.py         Shared Pydantic v2 domain models with auxiliary sensor fields
   ingestion/         Cheese factory, Zenodo 15130001 and 23401404 loaders, Open Meteo, CSV parsers
-  forecasting/       Causal wall lag physics, Timestral 28M/5M, calendar/conformal, CUSUM detectors
+  forecasting/       Causal wall lag physics, Timestral 28M/5M, calendar/conformal, CUSUM, optional timestral-ops (icl.py)
   compliance/        Cached SQLite HACCP store, delivery logs, and ReportLab PDF exporter
   edge/              Modbus TCP, watched folder, push collector, watchdog, and offline notifiers
   vision/            Optional Pixtral 12B and offline CR IDB visual rind inspector
@@ -199,7 +204,7 @@ src/cheesestral/
   cli.py             Command line interface
 web/                 Offline HTML, CSS, dual panel Backtest Visual Explorer SVG charts, JS app
 assets/              Beret cat mascot, social preview, flat square pixel logos, and favicon
-docs/RESEARCH.md     Full dataset research, Timestral/Pixtral design notes, and production roadmap
+docs/                RESEARCH.md and TIMESTRAL_OPS_COMPARISON.md benchmark and integration docs
 data/                Provenance manifest, Stuttgart weather cache, binned AHU03 CSV, sample photos
 tests/               Automated unit, integration, and end to end test suites
 ```
