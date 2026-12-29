@@ -1,0 +1,428 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Cheesestral Offline Cold Room and Cave Monitor</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div class="sunrise-stripe" aria-hidden="true">
+    <span class="stripe-1"></span>
+    <span class="stripe-2"></span>
+    <span class="stripe-3"></span>
+    <span class="stripe-4"></span>
+    <span class="stripe-5"></span>
+  </div>
+
+  <header class="top-header">
+    <div class="header-inner">
+      <div class="brand-group">
+        <a href="/" class="brand-link" aria-label="Cheesestral home">
+          <img src="/assets/cheesestral_mascot.png" alt="Cheesestral beret cat mascot" class="brand-mascot">
+          <img src="/assets/logo-horizontal.svg" alt="Cheesestral" class="brand-logo">
+        </a>
+        <div class="brand-subtitle">Local Creamery Cave Control</div>
+      </div>
+
+      <div class="header-controls">
+        <label class="control-inline" for="cave-select">
+          <span class="control-label">Site</span>
+          <select id="cave-select" class="swiss-select" aria-label="Select monitoring site">
+            <option value="">Loading sites</option>
+          </select>
+        </label>
+
+        <div id="status-badge" class="status-badge" role="status" aria-live="polite">
+          <span class="status-dot" id="status-dot"></span>
+          <span id="status-text">Checking local engine</span>
+        </div>
+
+        <button id="export-pdf-btn" type="button" class="btn btn-primary">Export HACCP PDF</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="dashboard">
+    <section class="banner-row" id="global-banner" hidden aria-live="polite">
+      <span id="global-banner-text"></span>
+      <button type="button" class="banner-close" id="banner-close-btn" aria-label="Dismiss notice">Dismiss</button>
+    </section>
+
+    <section class="kpi-strip" aria-label="Live site key indicators">
+      <article class="kpi-card">
+        <div class="kpi-label">Temperature</div>
+        <div class="kpi-value-row">
+          <span class="kpi-value" id="kpi-temp">N/A</span>
+          <span class="kpi-unit">°C</span>
+        </div>
+        <div class="kpi-meta" id="kpi-temp-target">Target pending</div>
+      </article>
+
+      <article class="kpi-card">
+        <div class="kpi-label">Relative Humidity</div>
+        <div class="kpi-value-row">
+          <span class="kpi-value" id="kpi-rh">N/A</span>
+          <span class="kpi-unit">% RH</span>
+        </div>
+        <div class="kpi-meta" id="kpi-rh-target">Target pending</div>
+      </article>
+
+      <article class="kpi-card">
+        <div class="kpi-label">Dew Point and Margin</div>
+        <div class="kpi-value-row">
+          <span class="kpi-value" id="kpi-dew">N/A</span>
+          <span class="kpi-unit">°C</span>
+        </div>
+        <div class="kpi-meta" id="kpi-margin">Margin pending</div>
+      </article>
+
+      <article class="kpi-card">
+        <div class="kpi-label">Active Alerts</div>
+        <div class="kpi-value-row">
+          <span class="kpi-value" id="kpi-alerts">0</span>
+          <span class="kpi-unit">open</span>
+        </div>
+        <div class="kpi-meta" id="kpi-alerts-detail">No open excursions</div>
+      </article>
+
+      <article class="kpi-card">
+        <div class="kpi-label">Model Engine</div>
+        <div class="kpi-value-row">
+          <span class="kpi-value kpi-value-small" id="kpi-model">Initializing</span>
+        </div>
+        <div class="kpi-meta" id="kpi-latency">Local CPU inference</div>
+      </article>
+    </section>
+
+    <section class="panel forecast-panel" aria-labelledby="forecast-heading">
+      <div class="panel-header">
+        <div>
+          <h2 id="forecast-heading" class="panel-title">Probabilistic Forecast</h2>
+          <p class="panel-subtitle" id="cave-style-line">Direct multivariate forecasting for temperature, relative humidity, and dew point with P10 to P90 uncertainty bands.</p>
+        </div>
+        <div class="panel-meta-tag" id="forecast-covariate-tag">Covariates pending</div>
+      </div>
+
+      <div class="toolbar">
+        <div class="toolbar-group" role="group" aria-label="Metric toggle">
+          <span class="toolbar-label">Metric</span>
+          <div class="segmented" id="metric-toggle">
+            <button type="button" class="seg-btn active" data-metric="temperature">Temperature</button>
+            <button type="button" class="seg-btn" data-metric="humidity">Relative Humidity</button>
+            <button type="button" class="seg-btn" data-metric="dew_point">Dew Point</button>
+          </div>
+        </div>
+
+        <div class="toolbar-group" role="group" aria-label="Forecast horizon">
+          <span class="toolbar-label">Horizon</span>
+          <div class="segmented" id="horizon-toggle">
+            <button type="button" class="seg-btn" data-horizon="12">12h</button>
+            <button type="button" class="seg-btn active" data-horizon="24">24h</button>
+            <button type="button" class="seg-btn" data-horizon="48">48h</button>
+          </div>
+        </div>
+
+        <label class="toggle-check" for="use-weather-covariates-toggle" id="use-weather-covariates-label">
+          <input type="checkbox" id="use-weather-covariates-toggle" checked>
+          <span>Use Weather Covariates</span>
+        </label>
+
+        <label class="toggle-check" for="overlay-weather-toggle" id="overlay-weather-label">
+          <input type="checkbox" id="overlay-weather-toggle" checked>
+          <span>Open Meteo Overlay</span>
+        </label>
+
+        <div class="toolbar-group toolbar-spacer">
+          <label class="control-inline" for="scenario-select">
+            <span class="toolbar-label">Fault Simulation Lab</span>
+            <select id="scenario-select" class="swiss-select">
+              <option value="none">Normal Baseline</option>
+              <option value="compressor_drift">Compressor Drift</option>
+              <option value="conflict" data-needs-humidity="true">Cooling versus Humidifier Conflict</option>
+              <option value="condensation" data-needs-humidity="true">Condensation Risk</option>
+              <option value="hygrometer_drift" data-needs-humidity="true">Hygrometer Sensor Drift</option>
+            </select>
+          </label>
+
+          <label class="control-inline" for="backend-select">
+            <span class="toolbar-label">Engine</span>
+            <select id="backend-select" class="swiss-select swiss-select-compact">
+              <option value="auto">Auto (Timestral 28M)</option>
+              <option value="timestral-5m">Timestral 5M (Lightweight)</option>
+              <option value="statistical">Statistical Baseline</option>
+            </select>
+          </label>
+
+          <button id="run-forecast-btn" type="button" class="btn btn-accent">Run Timestral Forecast</button>
+        </div>
+      </div>
+
+      <div class="chart-wrapper" id="forecast-chart-container">
+        <div class="chart-empty" id="forecast-chart-empty">Loading telemetry and probabilistic forecast.</div>
+        <div id="forecast-tooltip" class="chart-tooltip" hidden></div>
+      </div>
+
+      <div class="chart-legend" id="forecast-legend">
+        <span class="legend-item"><i class="swatch swatch-history"></i>Historical Telemetry</span>
+        <span class="legend-item"><i class="swatch swatch-p50"></i>P50 Median Forecast</span>
+        <span class="legend-item"><i class="swatch swatch-band"></i>P10 to P90 Uncertainty Fan</span>
+        <span class="legend-item"><i class="swatch swatch-target"></i>Target Tolerance Band</span>
+        <span class="legend-item"><i class="swatch swatch-weather"></i>Open Meteo Covariate</span>
+      </div>
+    </section>
+
+    <section class="two-col-grid">
+      <section class="panel" aria-labelledby="sensors-heading">
+        <div class="panel-header">
+          <div>
+            <h2 id="sensors-heading" class="panel-title">Multi Probe Sensor Health</h2>
+            <p class="panel-subtitle">Live unscaled interior and HVAC probes with median drift diagnostics.</p>
+          </div>
+          <span class="panel-meta-tag" id="sensor-count-tag">0 probes</span>
+        </div>
+
+        <div id="sensor-grid" class="sensor-grid">
+          <div class="empty-state">Loading sensor probes.</div>
+        </div>
+
+        <div class="subpanel">
+          <h3 class="subpanel-title">Import Sensor CSV</h3>
+          <p class="subpanel-subtitle">Upload local logger exports directly into the offline database.</p>
+          <form id="csv-upload-form" class="upload-form">
+            <div class="form-row">
+              <label class="field" for="csv-format-select">
+                <span class="field-label">Format</span>
+                <select id="csv-format-select" name="format" class="swiss-select">
+                  <option value="auto">Auto Detect</option>
+                  <option value="govee">Govee CSV</option>
+                  <option value="inkbird">Inkbird CSV</option>
+                  <option value="zenodo">Zenodo CSV</option>
+                  <option value="generic">Generic CSV</option>
+                </select>
+              </label>
+
+              <label class="field field-grow" for="csv-file-input">
+                <span class="field-label">Logger File</span>
+                <input id="csv-file-input" name="file" type="file" accept=".csv,.json,text/csv,application/json" class="swiss-file" required>
+              </label>
+
+              <button type="submit" id="csv-upload-btn" class="btn btn-secondary">Import CSV</button>
+            </div>
+            <div id="csv-upload-status" class="inline-status" aria-live="polite"></div>
+          </form>
+        </div>
+      </section>
+
+      <section class="panel" aria-labelledby="alerts-heading">
+        <div class="panel-header">
+          <div>
+            <h2 id="alerts-heading" class="panel-title">Active Alerts and HACCP Corrective Action Log</h2>
+            <p class="panel-subtitle">Early warnings with deduplicated incident counts and corrective action tracking.</p>
+          </div>
+          <div class="segmented segmented-small" id="alert-filter-toggle" role="group" aria-label="Alert filter">
+            <button type="button" class="seg-btn active" data-filter="all">All</button>
+            <button type="button" class="seg-btn" data-filter="active">Open Only</button>
+          </div>
+        </div>
+
+        <div id="simulation-banner" class="sim-banner" hidden role="alert">
+          <div class="sim-banner-text">
+            <strong>SIMULATION PREVIEW (NOT LOGGED TO HACCP)</strong>
+            <span>Simulated fault results are shown read only and never written to SQLite compliance records.</span>
+          </div>
+          <button type="button" id="clear-sim-btn" class="btn btn-secondary btn-compact">View Real Log</button>
+        </div>
+
+        <div id="alerts-list" class="alerts-list">
+          <div class="empty-state">No alerts recorded for this site.</div>
+        </div>
+      </section>
+    </section>
+
+    <section class="panel" aria-labelledby="backtest-heading">
+      <div class="panel-header">
+        <div>
+          <h2 id="backtest-heading" class="panel-title">Scientific Backtest and Ablation Benchmark</h2>
+          <p class="panel-subtitle">Rolling origin evaluation with Pinball Loss, 80% coverage, model ablations, clean FPR, pre breach lead times, and real event checks.</p>
+        </div>
+        <div class="panel-actions">
+          <label class="control-inline" for="backtest-windows-select">
+            <span class="control-label">Windows</span>
+            <select id="backtest-windows-select" class="swiss-select swiss-select-compact">
+              <option value="4">4</option>
+              <option value="8" selected>8</option>
+              <option value="12">12</option>
+            </select>
+          </label>
+          <button id="run-backtest-btn" type="button" class="btn btn-secondary">Run Backtest</button>
+        </div>
+      </div>
+
+      <div id="backtest-content">
+        <div class="empty-state">Run the rolling origin benchmark to evaluate Temperature, Humidity, and Dew Point metrics, model ablations, clean false positive rates, pre breach lead times, and real event recall.</div>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="bt-explorer-heading">
+      <div class="panel-header">
+        <div>
+          <h2 id="bt-explorer-heading" class="panel-title">Backtest Visual Explorer</h2>
+          <p class="panel-subtitle">Interactive ground truth versus Timestral forecast curves, P10 to P90 uncertainty fans, out of band misses, and signed residual error profiles across rolling windows.</p>
+        </div>
+        <span class="panel-meta-tag" id="bt-explorer-tag">Waiting for traces</span>
+      </div>
+
+      <div class="toolbar bt-explorer-toolbar">
+        <div class="toolbar-group" role="group" aria-label="Window selector">
+          <span class="toolbar-label">Window</span>
+          <div class="window-strip" id="bt-window-strip">
+            <button type="button" class="win-btn active" data-window="all">All Windows Overview</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="toolbar bt-explorer-subtoolbar">
+        <div class="toolbar-group" role="group" aria-label="Backtest explorer metric">
+          <span class="toolbar-label">Metric</span>
+          <div class="segmented" id="bt-metric-toggle">
+            <button type="button" class="seg-btn active" data-metric="temperature">Temperature</button>
+            <button type="button" class="seg-btn" data-metric="humidity">Relative Humidity</button>
+            <button type="button" class="seg-btn" data-metric="dew_point">Dew Point</button>
+          </div>
+        </div>
+
+        <label class="toggle-check" for="bt-show-baseline">
+          <input type="checkbox" id="bt-show-baseline" checked>
+          <span>Statistical Baseline P50</span>
+        </label>
+
+        <label class="toggle-check" for="bt-show-28m">
+          <input type="checkbox" id="bt-show-28m" checked>
+          <span>Timestral 28M P50</span>
+        </label>
+
+        <label class="toggle-check" for="bt-show-misses">
+          <input type="checkbox" id="bt-show-misses" checked>
+          <span>Out of Band Misses</span>
+        </label>
+      </div>
+
+      <div id="bt-explorer-summary" class="bt-summary-strip" hidden></div>
+
+      <div class="bt-explorer-charts">
+        <div class="chart-wrapper bt-chart-top" id="bt-explorer-main-chart">
+          <div class="chart-empty" id="bt-explorer-empty">Loading backtest window traces.</div>
+          <div id="bt-explorer-tooltip" class="chart-tooltip" hidden></div>
+        </div>
+        <div class="chart-wrapper bt-chart-bottom" id="bt-explorer-sub-chart" hidden></div>
+      </div>
+
+      <div class="chart-legend" id="bt-explorer-legend">
+        <span class="legend-item"><i class="swatch swatch-history"></i>Context History</span>
+        <span class="legend-item"><i class="swatch swatch-actual"></i>Ground Truth Actual</span>
+        <span class="legend-item"><i class="swatch swatch-bt-p50"></i>Timestral P50</span>
+        <span class="legend-item"><i class="swatch swatch-band"></i>P10 to P90 Uncertainty Fan</span>
+        <span class="legend-item"><i class="swatch swatch-28m"></i>Timestral 28M P50</span>
+        <span class="legend-item"><i class="swatch swatch-baseline"></i>Statistical Baseline P50</span>
+        <span class="legend-item"><i class="swatch swatch-miss"></i>Out of Band Miss</span>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="rind-heading">
+      <div class="panel-header">
+        <div>
+          <h2 id="rind-heading" class="panel-title">Pixtral 12B Visual Rind and Aging Log</h2>
+          <p class="panel-subtitle">Optional comparative Day 1 versus Day N inspection across supported camera rigs.</p>
+        </div>
+        <span class="panel-meta-tag" id="rind-provider-tag">Offline CV Ready</span>
+      </div>
+
+      <div class="rind-controls-grid">
+        <div class="rind-form-box">
+          <h3 class="subpanel-title">Inspection Setup</h3>
+          <div class="form-grid-2">
+            <label class="field" for="rind-mode-select">
+              <span class="field-label">Hardware Mode</span>
+              <select id="rind-mode-select" class="swiss-select">
+                <option value="sentinel_camera">IP67 Sentinel Camera</option>
+                <option value="phone_flip">Phone Flip Snapshot</option>
+                <option value="robot_arm">Robot Arm Camera</option>
+              </select>
+            </label>
+
+            <label class="field" for="rind-provider-select">
+              <span class="field-label">Vision Provider</span>
+              <select id="rind-provider-select" class="swiss-select">
+                <option value="auto">Auto Select</option>
+                <option value="offline_cv">Offline CV Analysis</option>
+                <option value="local_openai">Local Pixtral Endpoint</option>
+                <option value="mistral_api">Mistral API</option>
+              </select>
+            </label>
+
+            <label class="field" for="rind-batch-input">
+              <span class="field-label">Batch ID</span>
+              <input id="rind-batch-input" type="text" class="swiss-input" value="BATCH_001" placeholder="Enter batch code">
+            </label>
+
+            <div class="form-row-compact">
+              <label class="field" for="rind-day-start">
+                <span class="field-label">Day Start</span>
+                <input id="rind-day-start" type="number" min="0" max="999" class="swiss-input" value="1">
+              </label>
+              <label class="field" for="rind-day-current">
+                <span class="field-label">Day Current</span>
+                <input id="rind-day-current" type="number" min="1" max="999" class="swiss-input" value="21">
+              </label>
+            </div>
+          </div>
+
+          <div class="rind-action-row rind-action-wrap">
+            <button id="run-sample-rind-btn" type="button" class="btn btn-accent">Run Sample Inspection</button>
+            <button id="run-cridb-rind-btn" type="button" class="btn btn-secondary">Run Real CR IDB Pair (Day 18 vs Day 30)</button>
+          </div>
+
+          <form id="rind-upload-form" class="rind-upload-section">
+            <h4 class="mini-heading">Upload Custom Day 1 and Day N Photos</h4>
+            <div class="form-grid-2">
+              <label class="field" for="rind-before-file">
+                <span class="field-label">Day 1 Photo (Optional)</span>
+                <input id="rind-before-file" type="file" accept="image/*" class="swiss-file">
+              </label>
+              <label class="field" for="rind-after-file">
+                <span class="field-label">Day N Photo (Required)</span>
+                <input id="rind-after-file" type="file" accept="image/*" class="swiss-file" required>
+              </label>
+            </div>
+            <div class="rind-action-row">
+              <button id="run-custom-rind-btn" type="submit" class="btn btn-secondary">Inspect Uploaded Photos</button>
+            </div>
+          </form>
+          <div id="rind-status" class="inline-status" aria-live="polite"></div>
+        </div>
+
+        <div class="rind-result-box" id="rind-result-box">
+          <div class="empty-state">No rind audit loaded yet. Run the sample inspection to compare Day 1 and Day 21 aging photos offline.</div>
+        </div>
+      </div>
+
+      <div id="rind-history-strip" class="rind-history-strip" hidden>
+        <div class="mini-heading">Recent Audit History</div>
+        <div id="rind-history-list" class="rind-history-list"></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="footer-inner">
+      <span>Cheesestral offline creamery and cold room monitor. Zero external cloud or CDN dependencies.</span>
+      <span>Powered by local Timestral probabilistic forecasting and real public telemetry benchmarks.</span>
+    </div>
+  </footer>
+
+  <script src="/static/charts.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cheesestral"
+version = "0.1.0"
+description = "Local first cheese cave microclimate forecasting and HACCP compliance companion powered by Timestral"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.10"
+dependencies = [
+    "torch",
+    "numpy",
+    "pandas",
+    "scipy",
+    "safetensors",
+    "huggingface_hub",
+    "fastapi",
+    "uvicorn",
+    "python-multipart",
+    "httpx",
+    "pydantic>=2.0",
+    "pydantic-settings>=2.0",
+    "reportlab",
+    "pillow",
+    "pytest",
+    "timestral @ git+https://github.com/mistralai/timestral.git",
+]
+
+[project.scripts]
+cheesestral = "cheesestral.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

@@ -1,0 +1,165 @@
+<p align="center">
+  <img src="assets/cheesestral_mascot.png" alt="Cheesestral beret cat mascot holding a sunrise cheese wedge" width="240">
+</p>
+
+<h1 align="center">Cheesestral</h1>
+
+<p align="center">
+  Local first cheese cave and cold storage intelligence engine powered by <strong>Mistral Timestral</strong> (zero shot probabilistic time series forecasting) with an optional <strong>Pixtral 12B</strong> visual rind and aging log addon.
+</p>
+
+<p align="center">
+  <img src="assets/social_preview.png" alt="Cheesestral overview banner" width="760">
+</p>
+
+Every core workflow executes offline on commodity CPU hardware inside rural creamery cellars with zero external CDN dependencies and zero required cloud accounts. Full project research, dataset surveys, and scientific iteration history live in [docs/RESEARCH.md](docs/RESEARCH.md).
+
+## Why Mistral Timestral and Optional Pixtral 12B
+
+* **Mistral Timestral Core (`Timestral-28M` default, `Timestral-5M` lightweight)**: Delivers roughly 90% of real creamery reliability value on CPU with zero retraining. Uses Decoupled Horizon Forecasting, native multivariate targets (temperature, relative humidity, and dew point), past only auxiliary sensors, known future weather and calendar covariates, and probabilistic P10, P50, and P90 uncertainty bands.
+* **Optional Pixtral 12B Visual Addon**: Supports IP67 sentinel cameras aimed at canary zones, routine phone flip snapshots, or single robot arm cameras. Runs against a local OpenAI compatible `mistralai/Pixtral-12B-2409` endpoint, the Mistral API, or a completely offline Pillow and NumPy comparative visual fallback tested on real CR IDB ripening wheels. Automated surface change scores assist routine affinage logging and staff training, and do not replace expert affinage grading.
+
+## Architecture Overview
+
+Cheesestral separates its deterministic local CPU core from the optional multimodal visual inspection layer.
+
+1. Local CPU forecasting core (`mistralai/Timestral-28M` default, `mistralai/Timestral-5M` lightweight option): ingests raw unscaled telemetry from three independent real world datasets (an artisan cheese factory WIP cold room, the Hohenheim cold storage room, and a hospital air handling unit), plus Govee CSV, Inkbird CSV, Zenodo semicolon CSV, or generic CSV and JSON exports. Runs offline (`local_files_only=True`) with up to 1,024 step context windows (`672` step rolling backtest context), cyclical calendar `known_covariates` (`sin/cos` hour of day plus day of week and workday indicators on real wall clock sites), and real auxiliary `past_covariates` already present in source files (`DP_temp` and `DP_current` on the cheese factory, door zone probes `SENSOR01` and `SENSOR02` plus door minus interior delta on Hohenheim, and `Hot_Valve2` on Hospital AHU03).
+2. Causal split conformal quantile calibration: adjusts `[P10, P90]` prediction intervals online using strictly past nonconformity residuals (`s_i = max(q10_i - y_i, y_i - q90_i)`) with zero future leakage while preserving physical ordering (`dew_point <= temperature`, `RH` in `[0, 100]`, monotonic quantiles).
+3. Early warning CUSUM anomaly detectors: combines a 2 hour rolling median smoother, causal 24 hour lagged diurnal residuals, positive one sided CUSUM, and 18 hour local slope with 96 hour trend confirmation on `compressor_drift`; commissioning offset removal (earliest 35% baseline) plus two sided CUSUM on `hygrometer_drift`; fast 5 hour anti phase hunting detection on `cooling_humidifier_conflict`; and causal lagged wall thermal modeling (`wall_thermal_factor`, `wall_thermal_lag_hours`) on `condensation_risk`.
+4. Backtest Visual Explorer: renders interactive dual panel offline SVG curves right inside the dashboard, supporting both All Windows Overview (stitched rolling curves plus grouped per window MAE bars with coverage labels) and Single Window inspection (`W1..WN` context line, origin divider, ground truth actual curve, P10 to P90 sunrise fan, Timestral 28M P50, optional Timestral 5M P50, optional Statistical Baseline P50, Out of Band Miss diamonds, and signed residual error profile bars).
+5. Compliance isolation and storage: persists telemetry (including nullable `humidity_rh`, `aux_temp_c`, and `aux_power`) and alerts in local SQLite (`data/cheesestral.db`) with cached DDL initialization, indexed KPI aggregation queries, stateful open incident deduplication (`occurrence_count`, `last_seen_at`), and strict exclusion of simulated preview alerts from both SQLite and ReportLab HACCP PDF exports.
+6. Optional Pixtral 12B visual rind and aging log layer: accepts sentinel camera, phone flip snapshot, and robot arm capture modes. Supports `local_openai`, `mistral_api`, or `offline_cv` tested directly on real CR IDB Podda Granarolo ripening wheels (Day 18 versus Day 30).
+
+## Verified Round 4 Unscaled Benchmarks (Before vs After Round 3)
+
+All benchmarks run locally on Python 3.12 macOS ARM64 CPU across 8 rolling origin windows (`horizon_steps=64`, 15 minute resolution, zero amplitude damping, zero fabricated actuators). Round 3 used `context_steps=192` with `Timestral-5M` default; Round 4 raises context to `672` steps with `Timestral-28M` default, cyclical calendar covariates, real auxiliary channels, and causal split conformal calibration.
+
+### Site 1: Cheese Factory WIP Cold Room (`cheese-factory-wip`)
+
+Real artisan cheese factory work in progress cold room (`cnrd-dev/cheese-factory`, GPL 3.0, 172,800 raw 1 minute rows; zero gap window `2021 05 24` to `2021 06 17` UTC, 2,368 steps at 15 min). Real channels: `WIP_temp`, `WIP_current` (`compressor_on`), `DP_temp` (`aux_temp_c`), `DP_current` (`aux_power`), and measured exterior ambient `Ext_temp`. Relative humidity is absent (`has_humidity=false`, shown as `Not instrumented`).
+
+| Model / Upgrade | Round 3 T MAE (C) | Round 4 T MAE (C) | Round 3 Pinball | Round 4 Pinball | Round 4 80% Cov | Round 4 Width (C) | Avg CPU Latency |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| Timestral 28M + Weather | 0.485 | 0.430 | 0.179 | 0.162 | 76.0% | 0.864 | 79.9 ms |
+| Timestral 28M + Conformal | N/A | 0.430 | N/A | 0.162 | 78.6% | calibrated | 79.9 ms |
+| Timestral 5M + Weather | 0.498 | 0.470 | 0.193 | 0.174 | N/A | N/A | 25.8 ms |
+| Statistical Baseline | 0.950 | 0.806 | 0.349 | 0.311 | N/A | N/A | 0.08 ms |
+
+Key improvements: Temp MAE dropped `11.4%` (`0.485 C` to `0.430 C`, nearly half the baseline `0.806 C`), 80% interval width tightened by `2x` (`1.735 C` to `0.864 C`), and causal split conformal calibration raised empirical coverage from `76.0%` to `78.6%`. Clean FPR on `compressor_drift`: `0.0%`. Real defrost and thermal spike recall: `8 / 8 (100.0%)`.
+
+### Site 2: Hohenheim Cold Storage Room (`hohenheim-cold-room`)
+
+Raw unscaled Zenodo 15130001 interior DHT22 probes (`dht22_4`, `dht22_6`, `dht22_7`, `dht22_8`) paired with verified Stuttgart Hohenheim (`48.7124`, `9.2116`) Open Meteo Historical Forecast weather covariates (`2024 09 01` to `2024 09 14` UTC) plus real door zone precursor probes `SENSOR01` and `SENSOR02` (`aux_temp_c`).
+
+| Model / Upgrade | Round 3 T MAE (C) | Round 4 T MAE (C) | Round 3 RH MAE (%) | Round 4 RH MAE (%) | Round 3 DP MAE (C) | Round 4 DP MAE (C) | Round 4 T Pinball | Avg CPU Latency |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| Timestral 5M + Weather | 1.170 | 0.837 | 3.928 | 2.938 | 1.530 | 0.974 | 0.262 | 30.8 ms |
+| Timestral 28M + Weather | 1.090 | 1.090 | 3.834 | 3.118 | 1.457 | 1.204 | 0.353 | 95.0 ms |
+| Timestral 28M + Conformal | N/A | 1.090 | N/A | 2.988 | N/A | 1.190 | calibrated | 95.0 ms |
+| Statistical Baseline | 0.993 | 1.141 | 4.160 | N/A | 1.423 | N/A | 0.423 | 0.19 ms |
+
+Key improvements: Timestral 5M + Weather Temp MAE dropped `28.5%` (`1.170 C` to `0.837 C`), RH MAE dropped to `2.938%`, and DP MAE dropped to `0.974 C` (`81.5%` coverage). Causal conformal calibration lifted Timestral 28M temperature coverage from `71.3%` to `75.7%`. Real door opening recall: `8 / 8 (100.0%)`.
+
+### Site 3: Hospital AHU03 Validation Unit (`hospital-ahu03`)
+
+Independent Zenodo 23401404 hospital air handling unit (`myData_AHU03.xlsx`, 284,041 raw samples binned into 1,184 clean steps with 15 Modbus spike rows filtered as NaN). Exposes two independent humidity probes (`ahu03_fresh`, `ahu03_supply`), real `Cold_Valve2` (`compressor_on`), and real `Hot_Valve2` (`aux_power`). Coordinates and dates are unpublished (`has_matched_weather=false`).
+
+| Model / Upgrade | Round 3 T MAE (C) | Round 4 T MAE (C) | Round 3 RH MAE (%) | Round 4 RH MAE (%) | Round 3 DP MAE (C) | Round 4 DP MAE (C) | Round 4 T Width (C) | Avg CPU Latency |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| Timestral 28M (No Weather) | 1.666 | 1.430 | 4.311 | 4.131 | 1.590 | 1.257 | 4.733 | 63.4 ms |
+| Timestral 28M + Conformal | N/A | 1.409 | N/A | N/A | N/A | 1.192 | 80.8% cov | 63.4 ms |
+| Statistical Baseline | 4.389 | 3.617 | 7.707 | N/A | 2.015 | N/A | 35.07 | 0.18 ms |
+
+Key improvements: Temp MAE dropped `14.1%` (`1.666 C` to `1.430 C`, `2.5x` better than baseline `3.617 C`), width sharpened from `7.348 C` to `4.733 C`, conformal temperature coverage hit `80.8%`, and adding the actuator cooling gain mismatch check lifted real labeled fault recall from `1 / 2 (50.0%)` to `2 / 2 (100.0%)` (catching both `damper_fault` and `valve_fault`).
+
+### Detector False Positive Rates, Real Event Recall, and Pre Breach Lead Times
+
+| Metric | Round 3 | Round 4 | Notes |
+| :--- | :--- | :--- | :--- |
+| Hohenheim `hygrometer_drift` clean FPR | 87.5% | 0.0% | Commissioning offset removal separates static `dht22_8` bias from live drift |
+| Hohenheim `hygrometer_drift` lead time | -1.0 h | +4.0 h | Positive pre breach early warning achieved |
+| Hohenheim `condensation_risk` clean FPR | 25.0% | 12.5% | Sustained margin check under real Stuttgart lows |
+| Hohenheim `condensation_risk` lead time | +16.5 h | +11.5 h | Positive pre breach early warning achieved |
+| Hohenheim `compressor_drift` / `conflict` FPR | 0.0% / 0.0% | 0.0% / 0.0% | Quiet on clean baseline windows |
+| Cheese Factory `compressor_drift` clean FPR | 0.0% | 0.0% | Real defrost spikes recall `8 / 8 (100.0%)` |
+| Hospital AHU03 `compressor_drift` clean FPR | 25.0% | 12.5% | `conflict`, `condensation`, `hygrometer` all `0.0%` |
+| Hospital AHU03 real fault recall | 1 / 2 (50.0%) | 2 / 2 (100.0%) | Both `damper_fault` and `valve_fault` detected |
+
+## Quick Start
+
+Create a Python 3.12 virtual environment and install Cheesestral in editable mode:
+
+```bash
+uv venv --python 3.12 .venv
+uv pip install --python .venv/bin/python -e .
+```
+
+### CLI Commands
+
+```bash
+.venv/bin/cheesestral download-data
+.venv/bin/cheesestral forecast --cave cheese-factory-wip --horizon 24 --backend auto
+.venv/bin/cheesestral forecast --cave hohenheim-cold-room --horizon 24 --model mistralai/Timestral-5M
+.venv/bin/cheesestral backtest --cave cheese-factory-wip --windows 8
+.venv/bin/cheesestral backtest --cave hohenheim-cold-room --windows 8
+.venv/bin/cheesestral backtest --cave hospital-ahu03 --windows 8
+.venv/bin/cheesestral export-haccp --cave cheese-factory-wip --days 7 --output report.pdf
+.venv/bin/cheesestral inspect-rind --cave hohenheim-cold-room --batch BATCH_001 --before data/sample/rind_photos/cridb_day18_wheel.jpg --after data/sample/rind_photos/cridb_day30_wheel.jpg --mode phone_flip
+.venv/bin/cheesestral serve --host 127.0.0.1 --port 8420
+```
+
+### Verify Installation
+
+Run the full automated test suite (33 unit, integration, API, CLI, compliance isolation, and prose audit tests):
+
+```bash
+.venv/bin/pytest -v
+```
+
+Check dashboard JavaScript syntax:
+
+```bash
+node --check web/app.js && node --check web/charts.js
+```
+
+## Project Structure
+
+```text
+src/cheesestral/
+  config.py          Central filesystem paths, Timestral 28M default, site specs
+  schemas.py         Shared Pydantic v2 domain models with auxiliary sensor fields
+  ingestion/         Cheese factory, Zenodo 15130001 and 23401404 loaders, Open Meteo, CSV parsers
+  forecasting/       Causal wall lag physics, Timestral 28M/5M, calendar/conformal, CUSUM detectors
+  compliance/        Cached SQLite HACCP store with nullable migrations and ReportLab PDF exporter
+  vision/            Optional Pixtral 12B and offline CR IDB visual rind inspector
+  api/               FastAPI REST application, backtest cache, upload guards, simulation isolation
+  cli.py             Command line interface
+web/                 Offline HTML, CSS, dual panel Backtest Visual Explorer SVG charts, JS app
+assets/              Beret cat mascot, social preview, flat square pixel logos, and favicon
+docs/RESEARCH.md     Full dataset research, Timestral/Pixtral design notes, and production roadmap
+data/                Provenance manifest, Stuttgart weather cache, binned AHU03 CSV, sample photos
+tests/               Automated unit, integration, and end to end test suites
+```
+
+## Data Provenance
+
+Full provenance metadata is tracked in `data/downloads_manifest.json`. Raw large archives and GPL 3.0 CSVs are ignored in git and downloaded on demand by `cheesestral download-data`.
+
+1. Cheese Factory WIP Cold Room (`cheese-factory-wip`): Coenraad Pretorius, `cnrd-dev/cheese-factory` (`https://github.com/cnrd-dev/cheese-factory`), GPL 3.0. Raw `SensorData_1min_202108022132.csv` (172,800 one minute rows across `2021 03 30` to `2021 07 27` UTC; cleanest 24.7 day zero gap window selected), real `WIP_current` compressor amperage, real `DP_temp` and `DP_current` auxiliary panel channels, and real measured `Ext_temp` ambient temperature. Humidity is absent (`has_humidity=false`).
+2. Hohenheim Cold Storage Room (`hohenheim-cold-room`): Henrichs, Stoll, and Krupitzer (2025), *Temperature and Humidity Time Series of Cold Storage Room Monitoring*, Zenodo record 15130001 (`https://zenodo.org/records/15130001`), DOI `10.5281/zenodo.15130001`, CC BY 4.0. Raw unscaled interior probes `SENSOR04`, `SENSOR06`, `SENSOR07`, and `SENSOR08`, real door zone precursor probes `SENSOR01` and `SENSOR02`, plus `experiment_actions.csv`.
+3. Stuttgart outdoor weather covariates: Open Meteo Historical Forecast API (`https://open-meteo.com/`) cached locally at `data/raw/weather_cache/hohenheim-cold-room_historical_forecast_2024-09-01_2024-09-14.json` for University of Hohenheim (`48.7124`, `9.2116`). Archive fallback supports dates prior to 2021.
+4. Hospital AHU03 Validation Unit (`hospital-ahu03`): Zenodo record 23401404 (`https://zenodo.org/records/23401404`), DOI `10.5281/zenodo.23401404`, CC BY 4.0. Raw `myData_AHU03.xlsx` extracted deterministically to `data/raw/zenodo_hvac/ahu03_binned_240.csv` with labeled Damper and Valve fault blocks, real `Cold_Valve2` duty, and real `Hot_Valve2` auxiliary valve duty. Coordinates and dates are unpublished (`has_matched_weather=false`).
+5. Real CR IDB cheese wheel ripening images: Perniciano, Zedda, Loddo, Di Ruberto, and Pes (University of Cagliari, Podda Granarolo dairy), Figshare DOI `10.6084/m9.figshare.25756239.v1`, CC BY 4.0. Real 1800x1800 Nikon D750 Day 18 (`data/sample/rind_photos/cridb_day18_wheel.jpg`) and Day 30 (`data/sample/rind_photos/cridb_day30_wheel.jpg`) wheel photographs alongside procedural sample wheels (`day1_cream_wheel.png`, `day21_aged_wheel.png`).
+6. Forecasting weights: both `mistralai/Timestral-28M` (default) and `mistralai/Timestral-5M` (lightweight) cached locally in the Hugging Face Hub cache for completely offline CPU inference.
+
+## Brand Assets
+
+<p align="center">
+  <img src="assets/logo-horizontal.svg" alt="Cheesestral horizontal pixel logo" width="320">
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <img src="assets/icon-square.svg" alt="Cheesestral square pixel avatar" width="84">
+</p>
+
+## License
+
+Apache License 2.0. See `LICENSE` for full terms.

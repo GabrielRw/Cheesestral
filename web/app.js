@@ -1,0 +1,1490 @@
+/* Cheesestral offline dashboard client */
+(function () {
+  "use strict";
+
+  const state = {
+    health: null,
+    caves: [],
+    currentCaveId: null,
+    telemetrySeries: [],
+    sensors: [],
+    weatherSeries: [],
+    forecast: null,
+    alerts: [],
+    simulatedForecast: false,
+    simulatedAlerts: [],
+    alertFilter: "all",
+    metric: "temperature",
+    horizonHours: 24,
+    useWeatherCovariates: true,
+    showWeather: true,
+    scenario: "none",
+    backend: "auto",
+    backtestReport: null,
+    btWindow: "all",
+    btMetric: "temperature",
+    btShowBaseline: true,
+    btShow28m: true,
+    btShowMisses: true,
+    rindAudits: [],
+    selectedAuditId: null,
+  };
+
+  const CATEGORY_LABELS = {
+    compressor_drift: "Compressor Drift",
+    cooling_humidifier_conflict: "Cooling versus Humidifier Conflict",
+    condensation_risk: "Condensation Risk",
+    hygrometer_drift: "Hygrometer Sensor Drift",
+    threshold_excursion: "Threshold Excursion",
+  };
+
+  const CAMERA_MODE_LABELS = {
+    sentinel_camera: "IP67 Sentinel Camera",
+    phone_flip: "Phone Flip Snapshot",
+    robot_arm: "Robot Arm Camera",
+  };
+
+  const PROVIDER_LABELS = {
+    local_openai: "Local Pixtral 12B",
+    mistral_api: "Mistral API Pixtral 12B",
+    offline_cv: "Offline CV Analysis",
+  };
+
+  function byId(id) {
+    return document.getElementById(id);
+  }
+
+  function escapeHtml(value) {
+    return String(value ?? "")
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;")
+      .replaceAll('"', "&quot;")
+      .replaceAll("'", "&#39;");
+  }
+
+  function cleanDisplayText(value) {
+    return String(value ?? "")
+      .replaceAll("\u2014", ", ")
+      .replaceAll("\u2013", " to ")
+      .replace(/(?<=[A-Za-z])-(?=[A-Za-z])/g, " ")
+      .replace(/\s+-\s+/g, ", ")
+      .replaceAll("_", " ");
+  }
+
+  function formatModelName(modelId) {
+    if (!modelId) return "Unavailable";
+    return cleanDisplayText(
+      String(modelId)
+        .replace(/^mistralai\//, "")
+        .replace(/(?<=[A-Za-z])-(?=\d)/g, " ")
+    );
+  }
+
+  function formatTime(isoStr) {
+    if (!isoStr) return "N/A";
+    const d = new Date(isoStr);
+    if (Number.isNaN(d.getTime())) return cleanDisplayText(isoStr);
+    const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const hh = String(d.getUTCHours()).padStart(2, "0");
+    const mm = String(d.getUTCMinutes()).padStart(2, "0");
+    return months[d.getUTCMonth()] + " " + d.getUTCDate() + ", " + hh + ":" + mm + " UTC";
+  }
+
+  function formatNum(val, digits) {
+    return typeof val === "number" && Number.isFinite(val) ? val.toFixed(digits) : "N/A";
+  }
+
+  function showBanner(message, kind) {
+    const banner = byId("global-banner");
+    const text = byId("global-banner-text");
+    banner.className = "banner-row" + (kind === "error" ? " banner-error" : kind === "ok" ? " banner-ok" : "");
+    text.textContent = message;
+    banner.hidden = false;
+  }
+
+  function hideBanner() {
+    byId("global-banner").hidden = true;
+  }
+
+  function getCurrentCave() {
+    return state.caves.find((c) => c.cave_id === state.currentCaveId) || null;
+  }
+
+  function hasMatchedWeather(cave) {
+    if (!cave) return false;
+    return cave.has_matched_weather !== false;
+  }
+
+  function hasHumidity(cave) {
+    if (!cave) return true;
+    return cave.has_humidity !== false;
+  }
+
+  function syncSiteCapabilityControls() {
+    const cave = getCurrentCave();
+    const matched = hasMatchedWeather(cave);
+    const humCap = hasHumidity(cave);
+
+    const useToggle = byId("use-weather-covariates-toggle");
+    const useLabel = byId("use-weather-covariates-label");
+    const overlayToggle = byId("overlay-weather-toggle");
+    const overlayLabel = byId("overlay-weather-label");
+    const tag = byId("forecast-covariate-tag");
+
+    if (!matched) {
+      state.useWeatherCovariates = false;
+      state.showWeather = false;
+      useToggle.checked = false;
+      useToggle.disabled = true;
+      useLabel.classList.add("disabled");
+      overlayToggle.checked = false;
+      overlayToggle.disabled = true;
+      overlayLabel.classList.add("disabled");
+      tag.textContent = "No Matched Outdoor Weather";
+      tag.className = "panel-meta-tag tag-warn";
+    } else {
+      useToggle.disabled = false;
+      useLabel.classList.remove("disabled");
+      overlayToggle.disabled = false;
+      overlayLabel.classList.remove("disabled");
+      useToggle.checked = state.useWeatherCovariates;
+      overlayToggle.checked = state.showWeather;
+    }
+
+    // Disable RH and Dew Point metric toggles on temperature only sites
+    ["metric-toggle", "bt-metric-toggle"].forEach((groupId) => {
+      const grp = byId(groupId);
+      if (!grp) return;
+      grp.querySelectorAll(".seg-btn").forEach((btn) => {
+        const m = btn.getAttribute("data-metric");
+        const disable = !humCap && (m === "humidity" || m === "dew_point");
+        btn.disabled = disable;
+      });
+    });
+
+    if (!humCap) {
+      if (state.metric !== "temperature") {
+        state.metric = "temperature";
+        byId("metric-toggle").querySelectorAll(".seg-btn").forEach((b) => {
+          b.classList.toggle("active", b.getAttribute("data-metric") === "temperature");
+        });
+      }
+      if (state.btMetric !== "temperature") {
+        state.btMetric = "temperature";
+        byId("bt-metric-toggle").querySelectorAll(".seg-btn").forEach((b) => {
+          b.classList.toggle("active", b.getAttribute("data-metric") === "temperature");
+        });
+      }
+    }
+
+    // Hide humidity dependent fault simulation scenarios on temperature only sites
+    const scenarioSel = byId("scenario-select");
+    scenarioSel.querySelectorAll("option[data-needs-humidity='true']").forEach((opt) => {
+      opt.hidden = !humCap;
+      opt.disabled = !humCap;
+    });
+    if (!humCap && ["conflict", "condensation", "hygrometer_drift"].includes(state.scenario)) {
+      state.scenario = "none";
+      scenarioSel.value = "none";
+    }
+  }
+
+  async function apiFetch(url, options) {
+    const res = await fetch(url, options);
+    if (!res.ok) {
+      let msg = "Request failed with status " + res.status;
+      try {
+        const body = await res.json();
+        if (body && body.detail) {
+          msg = typeof body.detail === "string" ? cleanDisplayText(body.detail) : JSON.stringify(body.detail);
+        }
+      } catch (_) {
+        // Ignore non JSON body parse failures
+      }
+      throw new Error(msg);
+    }
+    return res;
+  }
+
+  function updateStatusBadge() {
+    const dot = byId("status-dot");
+    const text = byId("status-text");
+    const health = state.health;
+    const fc = state.forecast;
+
+    if (!health) {
+      dot.className = "status-dot error";
+      text.textContent = "Offline API unreachable";
+      return;
+    }
+
+    const activeModel = fc ? formatModelName(fc.model_used) : formatModelName(health.default_model);
+    const latency = fc && typeof fc.inference_ms === "number" ? " | " + Math.round(fc.inference_ms) + " ms" : "";
+    const modePrefix = health.offline_ready ? "Local Offline" : "Local Mode";
+
+    dot.className = health.timestral_available ? "status-dot online" : "status-dot warn";
+    text.textContent = modePrefix + " | " + activeModel + latency;
+  }
+
+  function renderKpis() {
+    const cave = getCurrentCave();
+    const humCap = hasHumidity(cave);
+    const fc = state.forecast;
+    const lastHistIdx = fc && fc.history_temp_c ? fc.history_temp_c.length - 1 : -1;
+    const lastTel = state.telemetrySeries.length > 0 ? state.telemetrySeries[state.telemetrySeries.length - 1] : null;
+
+    const currentTemp =
+      lastHistIdx >= 0 && typeof fc.history_temp_c[lastHistIdx] === "number"
+        ? fc.history_temp_c[lastHistIdx]
+        : cave && typeof cave.current_temp_c === "number"
+        ? cave.current_temp_c
+        : lastTel
+        ? lastTel.temperature_c
+        : null;
+
+    const currentRh = humCap
+      ? lastHistIdx >= 0 && fc.history_rh_pct && typeof fc.history_rh_pct[lastHistIdx] === "number"
+        ? fc.history_rh_pct[lastHistIdx]
+        : cave && typeof cave.current_rh_pct === "number"
+        ? cave.current_rh_pct
+        : lastTel
+        ? lastTel.humidity_rh
+        : null
+      : null;
+
+    const currentDew = humCap
+      ? lastHistIdx >= 0 && fc.history_dew_point_c && typeof fc.history_dew_point_c[lastHistIdx] === "number"
+        ? fc.history_dew_point_c[lastHistIdx]
+        : cave && typeof cave.current_dew_point_c === "number"
+        ? cave.current_dew_point_c
+        : lastTel
+        ? lastTel.dew_point_c
+        : null
+      : null;
+
+    byId("kpi-temp").textContent = formatNum(currentTemp, 1);
+    byId("kpi-rh").textContent = humCap ? formatNum(currentRh, 1) : "N/A";
+    byId("kpi-dew").textContent = humCap ? formatNum(currentDew, 1) : "N/A";
+
+    if (cave) {
+      const tempTargetEl = byId("kpi-temp-target");
+      const tempOk = currentTemp !== null && Math.abs(currentTemp - cave.target_temp_c) <= cave.temp_tolerance_c;
+      tempTargetEl.textContent = "Target " + cave.target_temp_c.toFixed(1) + " ± " + cave.temp_tolerance_c.toFixed(1) + " °C";
+      tempTargetEl.className = "kpi-meta " + (currentTemp === null ? "" : tempOk ? "ok" : "warn");
+
+      const rhTargetEl = byId("kpi-rh-target");
+      if (!humCap) {
+        rhTargetEl.textContent = "Not instrumented";
+        rhTargetEl.className = "kpi-meta";
+      } else {
+        const rhOk = currentRh !== null && Math.abs(currentRh - cave.target_rh_pct) <= cave.rh_tolerance_pct;
+        rhTargetEl.textContent = "Target " + cave.target_rh_pct.toFixed(0) + " ± " + cave.rh_tolerance_pct.toFixed(0) + " %";
+        rhTargetEl.className = "kpi-meta " + (currentRh === null ? "" : rhOk ? "ok" : "warn");
+      }
+
+      const sourceLabel = cave.dataset_source ? cleanDisplayText(cave.dataset_source) : "local telemetry";
+      const weatherNote = hasMatchedWeather(cave) ? "Matched outdoor temperature" : "No Matched Outdoor Weather";
+      const targetStr = humCap
+        ? "Target " + cave.target_temp_c.toFixed(1) + " °C and " + cave.target_rh_pct.toFixed(0) + "% RH."
+        : "Target " + cave.target_temp_c.toFixed(1) + " °C (temperature only, RH not instrumented).";
+      byId("cave-style-line").textContent =
+        cleanDisplayText(cave.cheese_style || "Monitoring site") +
+        " | Source: " + sourceLabel +
+        " | " + weatherNote +
+        " | " + targetStr;
+    }
+
+    const marginEl = byId("kpi-margin");
+    if (!humCap) {
+      marginEl.textContent = "Not instrumented";
+      marginEl.className = "kpi-meta";
+    } else {
+      let minMargin = null;
+      if (fc && Array.isArray(fc.condensation_margin_p90_c) && fc.condensation_margin_p90_c.length > 0) {
+        const finite = fc.condensation_margin_p90_c.filter((v) => typeof v === "number" && Number.isFinite(v));
+        if (finite.length > 0) {
+          minMargin = Math.min(...finite);
+        }
+      }
+      if (minMargin !== null && Number.isFinite(minMargin)) {
+        marginEl.textContent = "Min P90 margin " + minMargin.toFixed(2) + " °C";
+        marginEl.className = "kpi-meta " + (minMargin < 0.5 ? "crit" : minMargin < 1.5 ? "warn" : "ok");
+      } else {
+        marginEl.textContent = "Run forecast for margin";
+        marginEl.className = "kpi-meta";
+      }
+    }
+
+    const openAlerts = state.alerts.filter((a) => !a.acknowledged && !a.simulated);
+    const critCount = openAlerts.filter((a) => a.severity === "critical").length;
+    const warnCount = openAlerts.filter((a) => a.severity === "warning").length;
+    byId("kpi-alerts").textContent = String(openAlerts.length);
+    const alertsDetailEl = byId("kpi-alerts-detail");
+    if (state.simulatedForecast) {
+      alertsDetailEl.textContent = "Real open log (simulation preview active)";
+      alertsDetailEl.className = "kpi-meta warn";
+    } else if (openAlerts.length === 0) {
+      alertsDetailEl.textContent = "No open excursions";
+      alertsDetailEl.className = "kpi-meta ok";
+    } else {
+      alertsDetailEl.textContent = critCount + " critical, " + warnCount + " warning";
+      alertsDetailEl.className = "kpi-meta " + (critCount > 0 ? "crit" : "warn");
+    }
+
+    const modelEl = byId("kpi-model");
+    const latEl = byId("kpi-latency");
+    const tagEl = byId("forecast-covariate-tag");
+    if (fc) {
+      modelEl.textContent = formatModelName(fc.model_used);
+      const covParts = [];
+      if (!hasMatchedWeather(cave)) {
+        covParts.push("No Matched Outdoor Weather");
+      } else if (fc.used_covariates) {
+        covParts.push("Weather active");
+      } else {
+        covParts.push("Weather off");
+      }
+      if (fc.used_calendar_covariates) {
+        covParts.push("Calendar");
+      }
+      if (fc.conformal_calibrated) {
+        covParts.push("Conformal");
+      }
+      latEl.textContent = Math.round(fc.inference_ms || 0) + " ms | " + covParts.join(" | ");
+
+      const tagParts = [];
+      if (!hasMatchedWeather(cave)) {
+        tagParts.push("No Matched Outdoor Weather");
+      } else if (fc.used_covariates) {
+        tagParts.push("Weather Covariates");
+      } else {
+        tagParts.push("No External Weather");
+      }
+      if (fc.used_calendar_covariates) {
+        tagParts.push("Calendar");
+      }
+      if (fc.conformal_calibrated) {
+        tagParts.push("Conformal");
+      }
+      tagEl.textContent = tagParts.join(" + ");
+      tagEl.className = !hasMatchedWeather(cave)
+        ? "panel-meta-tag tag-warn"
+        : fc.used_covariates
+        ? "panel-meta-tag tag-ok"
+        : "panel-meta-tag";
+    } else if (state.health) {
+      modelEl.textContent = formatModelName(state.health.default_model);
+      latEl.textContent = state.health.timestral_available ? "Timestral local ready" : "Baseline fallback mode";
+      if (!hasMatchedWeather(cave)) {
+        tagEl.textContent = "No Matched Outdoor Weather";
+        tagEl.className = "panel-meta-tag tag-warn";
+      }
+    }
+  }
+
+  function renderForecastChart() {
+    const cave = getCurrentCave();
+    window.CheesestralCharts.renderForecastChart(
+      byId("forecast-chart-container"),
+      byId("forecast-tooltip"),
+      {
+        metric: state.metric,
+        forecast: state.forecast,
+        telemetrySeries: state.telemetrySeries,
+        weatherSeries: state.weatherSeries,
+        showWeather: state.showWeather && hasMatchedWeather(cave),
+        cave,
+      }
+    );
+  }
+
+  function renderSensors() {
+    const grid = byId("sensor-grid");
+    const tag = byId("sensor-count-tag");
+    const sensors = state.sensors;
+    const humCap = hasHumidity(getCurrentCave());
+
+    tag.textContent = sensors.length + (sensors.length === 1 ? " probe" : " probes");
+
+    if (!sensors || sensors.length === 0) {
+      grid.innerHTML = "<div class='empty-state'>No individual sensor probes found. Import a CSV logger export below.</div>";
+      return;
+    }
+
+    const activeAlertsSource = state.simulatedForecast ? state.simulatedAlerts : state.alerts;
+    const driftAlerts = new Set(
+      activeAlertsSource
+        .filter((a) => !a.acknowledged && a.category === "hygrometer_drift" && a.sensor_id)
+        .map((a) => a.sensor_id)
+    );
+
+    const rhVals = sensors
+      .map((s) => (typeof s.humidity_rh === "number" ? s.humidity_rh : null))
+      .filter((v) => v !== null)
+      .sort((a, b) => a - b);
+    const medianRh = rhVals.length > 0 ? rhVals[Math.floor(rhVals.length / 2)] : null;
+
+    grid.innerHTML = sensors
+      .map((s) => {
+        const rh = typeof s.humidity_rh === "number" ? s.humidity_rh : null;
+        const delta = rh !== null && medianRh !== null ? Math.abs(rh - medianRh) : 0;
+        const flagged = driftAlerts.has(s.sensor_id) || Boolean(s.drift_flag);
+        const status = !humCap ? "ok" : flagged || delta >= 6 ? "crit" : delta >= 3 ? "warn" : "ok";
+        const badgeLabel = !humCap
+          ? "Active"
+          : status === "crit"
+          ? "Critical Drift"
+          : status === "warn"
+          ? "Warning Drift"
+          : "Nominal";
+        const badgeCls =
+          status === "crit" ? "badge-crit" : status === "warn" ? "badge-warn" : "badge-ok";
+        const cardCls =
+          status === "crit" ? "sensor-card drift-crit" : status === "warn" ? "sensor-card drift-warn" : "sensor-card";
+
+        const noteText = !humCap
+          ? (typeof s.compressor_on === "number"
+              ? "Compressor duty: " + Math.round(s.compressor_on * 100) + "% | "
+              : "Temp only probe | ") + formatTime(s.timestamp)
+          : "Median delta: " + delta.toFixed(1) + "% RH | " + formatTime(s.timestamp);
+
+        return (
+          "<article class='" + cardCls + "'>" +
+          "<div class='sensor-card-top'>" +
+          "<span class='sensor-id'>" + escapeHtml(s.sensor_id) + "</span>" +
+          "<span class='badge " + badgeCls + "'>" + badgeLabel + "</span>" +
+          "</div>" +
+          "<div class='sensor-metrics'>" +
+          "<div><div class='sensor-metric-label'>Temp</div><div class='sensor-metric-value'>" + formatNum(s.temperature_c, 1) + "°</div></div>" +
+          "<div><div class='sensor-metric-label'>RH</div><div class='sensor-metric-value'>" + (rh !== null ? formatNum(rh, 1) + "%" : "N/A") + "</div></div>" +
+          "<div><div class='sensor-metric-label'>Dew</div><div class='sensor-metric-value'>" + (typeof s.dew_point_c === "number" ? formatNum(s.dew_point_c, 1) + "°" : "N/A") + "</div></div>" +
+          "</div>" +
+          "<div class='sensor-note'>" + noteText + "</div>" +
+          "</article>"
+        );
+      })
+      .join("");
+  }
+
+  function buildAlertCardHtml(a, forceReadOnly) {
+    const isSimulated = Boolean(a.simulated) || Boolean(forceReadOnly);
+    const sevCls = a.severity === "critical" ? "badge-crit" : a.severity === "warning" ? "badge-warn" : "badge-info";
+    const catLabel = CATEGORY_LABELS[a.category] || cleanDisplayText(a.category);
+    const simBadge = isSimulated ? "<span class='badge badge-warn'>Simulated</span>" : "";
+    const leadBadge =
+      typeof a.lead_time_hours === "number" && Number.isFinite(a.lead_time_hours)
+        ? "<span class='badge badge-info'>Lead time: " + a.lead_time_hours.toFixed(1) + " h</span>"
+        : "";
+    const occBadge =
+      !isSimulated && typeof a.occurrence_count === "number" && a.occurrence_count > 1
+        ? "<span class='badge badge-info'>Seen " + a.occurrence_count + " times</span>"
+        : "";
+    const sensorBadge = a.sensor_id
+      ? "<span class='badge badge-info'>" + escapeHtml(a.sensor_id) + "</span>"
+      : "";
+    const cardCls =
+      "alert-card severity-" +
+      escapeHtml(a.severity || "info") +
+      (isSimulated ? " simulated" : "") +
+      (!isSimulated && a.acknowledged ? " acknowledged" : "");
+
+    let actionBlock;
+    if (isSimulated) {
+      actionBlock =
+        "<div class='alert-sim-note'>Read only simulation preview. Corrective actions are disabled so simulated faults cannot enter HACCP records.</div>";
+    } else if (a.acknowledged) {
+      actionBlock =
+        "<div class='alert-ack-note'><strong>Acknowledged:</strong> " +
+        escapeHtml(cleanDisplayText(a.corrective_action || "Logged by operator.")) +
+        "</div>";
+    } else {
+      actionBlock =
+        "<form class='alert-action-form' data-alert-id='" + escapeHtml(a.id) + "'>" +
+        "<input type='text' class='swiss-input' name='corrective_action' placeholder='Enter corrective action note' required>" +
+        "<button type='submit' class='btn btn-secondary'>Acknowledge</button>" +
+        "</form>";
+    }
+
+    return (
+      "<article class='" + cardCls + "'>" +
+      "<div class='alert-top'>" +
+      "<div class='alert-badges'>" +
+      simBadge +
+      "<span class='badge " + sevCls + "'>" + escapeHtml(a.severity) + "</span>" +
+      "<span class='badge badge-info'>" + escapeHtml(catLabel) + "</span>" +
+      leadBadge +
+      occBadge +
+      sensorBadge +
+      "</div>" +
+      "<span class='alert-time'>" + formatTime(a.last_seen_at || a.created_at) + "</span>" +
+      "</div>" +
+      "<h3 class='alert-title'>" + escapeHtml(cleanDisplayText(a.title)) + "</h3>" +
+      "<p class='alert-detail'>" + escapeHtml(cleanDisplayText(a.detail)) + "</p>" +
+      actionBlock +
+      "</article>"
+    );
+  }
+
+  function renderAlerts() {
+    const list = byId("alerts-list");
+    const simBanner = byId("simulation-banner");
+    simBanner.hidden = !state.simulatedForecast;
+
+    let realItems = state.alerts.filter((a) => !a.simulated);
+    if (state.alertFilter === "active") {
+      realItems = realItems.filter((a) => !a.acknowledged);
+    }
+    realItems.sort((a, b) => {
+      if (a.acknowledged !== b.acknowledged) return a.acknowledged ? 1 : -1;
+      return Date.parse(b.last_seen_at || b.created_at || 0) - Date.parse(a.last_seen_at || a.created_at || 0);
+    });
+
+    const parts = [];
+    if (state.simulatedForecast) {
+      if (state.simulatedAlerts.length > 0) {
+        parts.push(state.simulatedAlerts.map((a) => buildAlertCardHtml(a, true)).join(""));
+      } else {
+        parts.push("<div class='empty-state'>No fault alerts triggered for this simulated scenario.</div>");
+      }
+      if (realItems.length > 0) {
+        parts.push("<div class='alerts-divider'>Persisted Real HACCP Log</div>");
+      }
+    }
+
+    if (realItems.length > 0) {
+      parts.push(realItems.map((a) => buildAlertCardHtml(a, false)).join(""));
+    } else if (!state.simulatedForecast) {
+      parts.push(
+        "<div class='empty-state'>" +
+          (state.alertFilter === "active"
+            ? "No open alerts for this site."
+            : "No alerts recorded yet for this site.") +
+          "</div>"
+      );
+    }
+
+    list.innerHTML = parts.join("");
+
+    list.querySelectorAll(".alert-action-form").forEach((form) => {
+      form.addEventListener("submit", async function (evt) {
+        evt.preventDefault();
+        const alertId = form.getAttribute("data-alert-id");
+        const input = form.querySelector("input[name='corrective_action']");
+        const btn = form.querySelector("button[type='submit']");
+        const note = input.value.trim();
+        if (!note) return;
+        btn.disabled = true;
+        try {
+          const res = await apiFetch("/api/alerts/" + encodeURIComponent(alertId) + "/acknowledge", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ corrective_action: note }),
+          });
+          const updated = await res.json();
+          const idx = state.alerts.findIndex((x) => x.id === updated.id);
+          if (idx >= 0) {
+            state.alerts[idx] = updated;
+          }
+          renderAlerts();
+          renderSensors();
+          renderKpis();
+          showBanner("Corrective action saved to local HACCP log.", "ok");
+        } catch (err) {
+          showBanner("Failed to acknowledge alert: " + err.message, "error");
+          btn.disabled = false;
+        }
+      });
+    });
+  }
+
+  function renderBacktestExplorer() {
+    const report = state.backtestReport;
+    const strip = byId("bt-window-strip");
+    const tag = byId("bt-explorer-tag");
+    const sumEl = byId("bt-explorer-summary");
+    const mainBox = byId("bt-explorer-main-chart");
+    const subBox = byId("bt-explorer-sub-chart");
+    const tooltip = byId("bt-explorer-tooltip");
+    const traces = report && Array.isArray(report.window_traces) ? report.window_traces : [];
+
+    if (traces.length === 0) {
+      strip.innerHTML = "<button type='button' class='win-btn active' data-window='all'>All Windows Overview</button>";
+      tag.textContent = "Waiting for traces";
+      sumEl.hidden = true;
+      window.CheesestralCharts.renderBacktestExplorer(mainBox, subBox, tooltip, report, {
+        selectedWindow: "all",
+        metric: state.btMetric,
+        showBaseline: state.btShowBaseline,
+        show28m: state.btShow28m,
+        showMisses: state.btShowMisses,
+      });
+      return;
+    }
+
+    if (state.btWindow !== "all" && !traces.some((t) => String(t.window_index) === String(state.btWindow))) {
+      state.btWindow = "all";
+    }
+
+    tag.textContent = traces.length + " rolling windows loaded";
+    const winBtns = [
+      "<button type='button' class='win-btn" + (state.btWindow === "all" ? " active" : "") + "' data-window='all'>All Windows Overview</button>",
+    ];
+    traces.forEach((tr) => {
+      const s = window.CheesestralCharts.getTraceMetricSeries(tr, state.btMetric);
+      const maeBadge = s.mae !== null ? "<span class='win-mae'>" + s.mae.toFixed(2) + "</span>" : "";
+      const active = String(state.btWindow) === String(tr.window_index) ? " active" : "";
+      winBtns.push(
+        "<button type='button' class='win-btn" + active + "' data-window='" + escapeHtml(tr.window_index) + "'>W" + escapeHtml(tr.window_index) + maeBadge + "</button>"
+      );
+    });
+    strip.innerHTML = winBtns.join("");
+
+    strip.querySelectorAll(".win-btn").forEach((btn) => {
+      btn.addEventListener("click", function () {
+        state.btWindow = btn.getAttribute("data-window");
+        renderBacktestExplorer();
+      });
+    });
+
+    // Populate summary strip
+    sumEl.hidden = false;
+    if (state.btWindow === "all") {
+      const seriesList = traces.map((tr) => window.CheesestralCharts.getTraceMetricSeries(tr, state.btMetric));
+      const maes = seriesList.map((s) => s.mae).filter((v) => v !== null);
+      const bMaes = seriesList.map((s) => s.baseMae).filter((v) => v !== null);
+      const covs = seriesList.map((s) => s.cov).filter((v) => v !== null);
+      const totalMisses = seriesList.reduce((acc, s) => acc + (s.misses || 0), 0);
+      const meanMae = maes.length ? maes.reduce((a, b) => a + b, 0) / maes.length : null;
+      const meanBMae = bMaes.length ? bMaes.reduce((a, b) => a + b, 0) / bMaes.length : null;
+      const meanCov = covs.length ? covs.reduce((a, b) => a + b, 0) / covs.length : null;
+      const unit = seriesList[0] ? seriesList[0].unit : "";
+      sumEl.innerHTML =
+        "<div class='bt-sum-cell'><span class='bt-sum-label'>Windows</span><span class='bt-sum-value'>" + traces.length + "</span></div>" +
+        "<div class='bt-sum-cell'><span class='bt-sum-label'>Mean Timestral MAE</span><span class='bt-sum-value'>" + formatNum(meanMae, 3) + " " + unit + "</span></div>" +
+        "<div class='bt-sum-cell'><span class='bt-sum-label'>Mean Baseline MAE</span><span class='bt-sum-value'>" + formatNum(meanBMae, 3) + " " + unit + "</span></div>" +
+        "<div class='bt-sum-cell'><span class='bt-sum-label'>Mean 80% Coverage</span><span class='bt-sum-value'>" + formatNum(meanCov, 1) + "%</span></div>" +
+        "<div class='bt-sum-cell'><span class='bt-sum-label'>Total Out of Band</span><span class='bt-sum-value'>" + totalMisses + " steps</span></div>" +
+        "<div class='bt-sum-cell'><span class='bt-sum-label'>Model Engine</span><span class='bt-sum-value'>" + escapeHtml(formatModelName(report.model_used)) + "</span></div>";
+    } else {
+      const tr = traces.find((t) => String(t.window_index) === String(state.btWindow)) || traces[0];
+      const s = window.CheesestralCharts.getTraceMetricSeries(tr, state.btMetric);
+      sumEl.innerHTML =
+        "<div class='bt-sum-cell'><span class='bt-sum-label'>Origin (UTC)</span><span class='bt-sum-value'>" + escapeHtml(formatTime(tr.origin_timestamp)) + "</span></div>" +
+        "<div class='bt-sum-cell'><span class='bt-sum-label'>Window MAE</span><span class='bt-sum-value'>" + formatNum(s.mae, 3) + " " + s.unit + "</span></div>" +
+        "<div class='bt-sum-cell'><span class='bt-sum-label'>Baseline MAE</span><span class='bt-sum-value'>" + formatNum(s.baseMae, 3) + " " + s.unit + "</span></div>" +
+        "<div class='bt-sum-cell'><span class='bt-sum-label'>80% Coverage</span><span class='bt-sum-value'>" + formatNum(s.cov, 1) + "%</span></div>" +
+        "<div class='bt-sum-cell'><span class='bt-sum-label'>Pinball Loss</span><span class='bt-sum-value'>" + formatNum(s.pinball, 3) + "</span></div>" +
+        "<div class='bt-sum-cell'><span class='bt-sum-label'>Out of Band Misses</span><span class='bt-sum-value'>" + (s.misses !== null ? s.misses + " steps" : "N/A") + "</span></div>";
+    }
+
+    window.CheesestralCharts.renderBacktestExplorer(mainBox, subBox, tooltip, report, {
+      selectedWindow: state.btWindow,
+      metric: state.btMetric,
+      showBaseline: state.btShowBaseline,
+      show28m: state.btShow28m,
+      showMisses: state.btShowMisses,
+    });
+  }
+
+  function renderBacktest(report) {
+    const container = byId("backtest-content");
+    if (!report) {
+      container.innerHTML =
+        "<div class='empty-state'>Run the rolling origin benchmark to evaluate Temperature, Humidity, and Dew Point metrics, model ablations, clean false positive rates, pre breach lead times, and real event recall.</div>";
+      renderBacktestExplorer();
+      return;
+    }
+
+    const humCap = hasHumidity(getCurrentCave());
+    const scenarios = Array.isArray(report.fault_scenarios) ? report.fault_scenarios : [];
+    const scenarioRowsHtml = scenarios.length
+      ? scenarios
+          .map((s) => {
+            const name = cleanDisplayText(s.scenario || s.name || s.fault || "Scenario");
+            const detected = Boolean(s.detected ?? s.triggered ?? s.hit ?? false);
+            const preBreach =
+              typeof s.pre_breach_lead_time_hours === "number" && Number.isFinite(s.pre_breach_lead_time_hours)
+                ? s.pre_breach_lead_time_hours.toFixed(2) + " h"
+                : "N/A";
+            const forecastLead =
+              typeof s.lead_time_hours === "number" && Number.isFinite(s.lead_time_hours)
+                ? s.lead_time_hours.toFixed(1) + " h"
+                : "N/A";
+            const severity = s.severity ? escapeHtml(cleanDisplayText(s.severity)) : "N/A";
+            const note = s.note
+              ? cleanDisplayText(s.note)
+              : typeof s.alerts_count === "number"
+              ? s.alerts_count + (s.alerts_count === 1 ? " matching alert triggered" : " matching alerts triggered")
+              : cleanDisplayText(s.detail || s.category || "Evaluated on real baseline");
+            return (
+              "<tr>" +
+              "<td><strong>" + escapeHtml(name) + "</strong></td>" +
+              "<td><span class='badge " + (detected ? "badge-ok" : "badge-warn") + "'>" + (detected ? "Detected" : "Missed") + "</span></td>" +
+              "<td class='mono'>" + preBreach + "</td>" +
+              "<td class='mono'>" + forecastLead + "</td>" +
+              "<td class='mono'>" + severity + "</td>" +
+              "<td>" + escapeHtml(note) + "</td>" +
+              "</tr>"
+            );
+          })
+          .join("")
+      : "<tr><td colspan='6' class='mono'>No fault scenarios returned.</td></tr>";
+
+    // Ablations table
+    const ablations = Array.isArray(report.ablations) ? report.ablations : [];
+    let ablationsHtml = "";
+    if (ablations.length > 0) {
+      const validTempMaes = ablations
+        .map((a) => (typeof a.temp_mae_c === "number" ? a.temp_mae_c : Infinity))
+        .filter((v) => Number.isFinite(v));
+      const bestTempMae = validTempMaes.length > 0 ? Math.min(...validTempMaes) : null;
+
+      const ablationRows = ablations
+        .map((a) => {
+          const isBest = bestTempMae !== null && typeof a.temp_mae_c === "number" && Math.abs(a.temp_mae_c - bestTempMae) < 1e-6;
+          const weatherFlag = a.used_weather ? "Yes" : "No";
+          const pinballTriplet = humCap
+            ? formatNum(a.temp_pinball_loss, 3) + " / " + formatNum(a.rh_pinball_loss, 2) + " / " + formatNum(a.dp_pinball_loss, 3)
+            : formatNum(a.temp_pinball_loss, 3) + " / N/A / N/A";
+          const covTriplet = humCap
+            ? formatNum(a.temp_coverage_80_pct, 1) + "% / " + formatNum(a.rh_coverage_80_pct, 1) + "% / " + formatNum(a.dp_coverage_80_pct, 1) + "%"
+            : formatNum(a.temp_coverage_80_pct, 1) + "% / N/A / N/A";
+          const lat = typeof a.inference_ms_avg === "number" ? a.inference_ms_avg.toFixed(1) + " ms" : "N/A";
+          return (
+            "<tr class='" + (isBest ? "row-best" : "") + "'>" +
+            "<td><strong>" + escapeHtml(formatModelName(a.name || a.model_id)) + "</strong></td>" +
+            "<td class='mono'>" + weatherFlag + "</td>" +
+            "<td class='mono'>" + formatNum(a.temp_mae_c, 3) + " °C</td>" +
+            "<td class='mono'>" + (humCap ? formatNum(a.rh_mae_pct, 2) + " %" : "N/A") + "</td>" +
+            "<td class='mono'>" + (humCap ? formatNum(a.dp_mae_c, 3) + " °C" : "N/A") + "</td>" +
+            "<td class='mono'>" + pinballTriplet + "</td>" +
+            "<td class='mono'>" + covTriplet + "</td>" +
+            "<td class='mono'>" + lat + "</td>" +
+            "</tr>"
+          );
+        })
+        .join("");
+
+      ablationsHtml =
+        "<div class='bt-section'>" +
+        "<h3 class='bt-section-title'>Model and Covariate Ablation Comparison</h3>" +
+        "<div class='table-scroll'>" +
+        "<table class='swiss-table'>" +
+        "<thead><tr><th>Variant</th><th>Weather</th><th>Temp MAE</th><th>RH MAE</th><th>Dew Point MAE</th><th>Pinball (T / RH / DP)</th><th>80% Coverage (T / RH / DP)</th><th>Avg Latency</th></tr></thead>" +
+        "<tbody>" + ablationRows + "</tbody>" +
+        "</table>" +
+        "</div>" +
+        "</div>";
+    }
+
+    // Clean false positive rate badges
+    const fprObj = report.clean_false_positive_rates && typeof report.clean_false_positive_rates === "object"
+      ? report.clean_false_positive_rates
+      : {};
+    const fprKeys = Object.keys(fprObj);
+    let fprHtml = "";
+    if (fprKeys.length > 0) {
+      const pills = fprKeys
+        .map((k) => {
+          const val = Number(fprObj[k]);
+          const cls = val <= 5 ? "ok" : val <= 20 ? "warn" : "crit";
+          const label = CATEGORY_LABELS[k] || cleanDisplayText(k);
+          return "<span class='fpr-pill " + cls + "'><span>" + escapeHtml(label) + ":</span><strong>" + formatNum(val, 1) + "%</strong></span>";
+        })
+        .join("");
+      fprHtml =
+        "<div class='bt-section'>" +
+        "<h3 class='bt-section-title'>Clean Baseline False Positive Rate (FPR)</h3>" +
+        "<div class='fpr-grid'>" + pills + "</div>" +
+        "</div>";
+    }
+
+    // Real event evaluation box
+    let realEventHtml = "";
+    const rev = report.real_event_evaluation;
+    if (rev && typeof rev === "object") {
+      const totalEv = rev.total_events ?? rev.events_evaluated ?? 0;
+      const detectedEv = rev.detected_events ?? rev.events_detected ?? 0;
+      const recallPct =
+        typeof rev.recall_pct === "number"
+          ? rev.recall_pct.toFixed(1) + "%"
+          : totalEv > 0
+          ? ((detectedEv / totalEv) * 100).toFixed(1) + "%"
+          : "N/A";
+      const summaryStats = [
+        "<span>Events evaluated: <strong>" + escapeHtml(totalEv) + "</strong></span>",
+        "<span>Detected: <strong>" + escapeHtml(detectedEv) + "</strong></span>",
+        "<span>Recall: <strong>" + escapeHtml(recallPct) + "</strong></span>",
+      ];
+      let evBreakdownHtml = "";
+      if (Array.isArray(rev.events) && rev.events.length > 0) {
+        const byType = {};
+        rev.events.forEach((ev) => {
+          const t = cleanDisplayText(ev.event_type || "event");
+          byType[t] = (byType[t] || 0) + 1;
+        });
+        const typeStr = Object.keys(byType).map((k) => k + " (" + byType[k] + ")").join(", ");
+        evBreakdownHtml = "<div class='alert-detail'>Event types: " + escapeHtml(typeStr) + "</div>";
+      }
+      const revNote = rev.note || rev.summary || "";
+      realEventHtml =
+        "<div class='bt-section'>" +
+        "<div class='real-event-box'>" +
+        "<h3 class='bt-section-title' style='margin:0'>Real Ground Truth Event Evaluation</h3>" +
+        "<div class='real-event-stats'>" + summaryStats.join("") + "</div>" +
+        evBreakdownHtml +
+        (revNote ? "<div class='alert-detail'>" + escapeHtml(cleanDisplayText(revNote)) + "</div>" : "") +
+        "</div>" +
+        "</div>";
+    }
+
+    container.innerHTML =
+      "<div class='backtest-metrics-grid-3'>" +
+      "<div class='bt-card'>" +
+      "<div class='bt-card-label'>Temperature</div>" +
+      "<div class='bt-card-value'>" + formatNum(report.temp_mae_c, 3) + " °C MAE</div>" +
+      "<div class='bt-card-compare'>Baseline: " + formatNum(report.baseline_temp_mae_c, 3) + " °C</div>" +
+      "<div class='bt-card-subgrid'>" +
+      "<span>RMSE: <strong>" + formatNum(report.temp_rmse_c, 3) + "</strong></span>" +
+      "<span>Pinball: <strong>" + formatNum(report.temp_pinball_loss, 3) + "</strong></span>" +
+      "<span>80% Cov: <strong>" + formatNum(report.temp_coverage_80_pct, 1) + "%</strong></span>" +
+      "<span>Width: <strong>" + formatNum(report.temp_interval_width_c, 2) + " °C</strong></span>" +
+      "</div>" +
+      "</div>" +
+      "<div class='bt-card'>" +
+      "<div class='bt-card-label'>Relative Humidity</div>" +
+      "<div class='bt-card-value'>" + (humCap ? formatNum(report.rh_mae_pct, 2) + " % MAE" : "Not instrumented") + "</div>" +
+      "<div class='bt-card-compare'>" + (humCap ? "Baseline: " + formatNum(report.baseline_rh_mae_pct, 2) + " %" : "Temperature only site") + "</div>" +
+      "<div class='bt-card-subgrid'>" +
+      "<span>RMSE: <strong>" + (humCap ? formatNum(report.rh_rmse_pct, 2) : "N/A") + "</strong></span>" +
+      "<span>Pinball: <strong>" + (humCap ? formatNum(report.rh_pinball_loss, 2) : "N/A") + "</strong></span>" +
+      "<span>80% Cov: <strong>" + (humCap ? formatNum(report.rh_coverage_80_pct, 1) + "%" : "N/A") + "</strong></span>" +
+      "<span>Width: <strong>" + (humCap ? formatNum(report.rh_interval_width_pct, 2) + " %" : "N/A") + "</strong></span>" +
+      "</div>" +
+      "</div>" +
+      "<div class='bt-card'>" +
+      "<div class='bt-card-label'>Dew Point (Direct Target)</div>" +
+      "<div class='bt-card-value'>" + (humCap ? formatNum(report.dp_mae_c, 3) + " °C MAE" : "Not instrumented") + "</div>" +
+      "<div class='bt-card-compare'>" + report.windows_evaluated + " rolling windows evaluated</div>" +
+      "<div class='bt-card-subgrid'>" +
+      "<span>RMSE: <strong>" + (humCap ? formatNum(report.dp_rmse_c, 3) : "N/A") + "</strong></span>" +
+      "<span>Pinball: <strong>" + (humCap ? formatNum(report.dp_pinball_loss, 3) : "N/A") + "</strong></span>" +
+      "<span>80% Cov: <strong>" + (humCap ? formatNum(report.dp_coverage_80_pct, 1) + "%" : "N/A") + "</strong></span>" +
+      "<span>Width: <strong>" + (humCap ? formatNum(report.dp_interval_width_c, 2) + " °C" : "N/A") + "</strong></span>" +
+      "</div>" +
+      "</div>" +
+      "</div>" +
+      "<div class='backtest-chart-box' id='backtest-chart-slot'></div>" +
+      ablationsHtml +
+      fprHtml +
+      realEventHtml +
+      "<div class='bt-section'>" +
+      "<h3 class='bt-section-title'>Fault Scenario Replay and Pre Breach Early Warning Lead Times</h3>" +
+      "<div class='table-scroll'>" +
+      "<table class='swiss-table'>" +
+      "<thead><tr><th>Fault Scenario</th><th>Status</th><th>Pre Breach Lead Time</th><th>Forecast Horizon Lead</th><th>Severity</th><th>Summary</th></tr></thead>" +
+      "<tbody>" + scenarioRowsHtml + "</tbody>" +
+      "</table>" +
+      "</div>" +
+      "</div>" +
+      "<div class='bt-provenance'>Model: " + escapeHtml(formatModelName(report.model_used)) +
+      " | Baseline: " + escapeHtml(formatModelName(report.baseline_model)) +
+      " | Dataset: " + escapeHtml(cleanDisplayText(report.dataset_source)) +
+      " | Weather: " + escapeHtml(cleanDisplayText(report.weather_source)) +
+      " | Context " + report.context_steps + " steps, Horizon " + report.horizon_steps + " steps.</div>";
+
+    window.CheesestralCharts.renderBacktestBarChart(byId("backtest-chart-slot"), report, humCap);
+    renderBacktestExplorer();
+  }
+
+  function resolveImageUrl(explicitUrl, pathValue) {
+    if (explicitUrl) return explicitUrl;
+    if (!pathValue) return null;
+    if (pathValue.startsWith("/api/") || pathValue.startsWith("/assets/") || pathValue.startsWith("/static/")) {
+      return pathValue;
+    }
+    const parts = String(pathValue).split(/[\\/]/);
+    const filename = parts[parts.length - 1];
+    return filename ? "/api/rind-images/" + encodeURIComponent(filename) : null;
+  }
+
+  function renderRindAudits() {
+    const box = byId("rind-result-box");
+    const strip = byId("rind-history-strip");
+    const historyList = byId("rind-history-list");
+
+    if (!state.rindAudits || state.rindAudits.length === 0) {
+      box.innerHTML =
+        "<div class='empty-state'>No rind audit loaded yet. Run the procedural sample or real CR IDB Day 18 versus Day 30 aging pair offline.</div>";
+      strip.hidden = true;
+      return;
+    }
+
+    let current = state.rindAudits.find((r) => r.id === state.selectedAuditId);
+    if (!current) {
+      current = state.rindAudits[0];
+      state.selectedAuditId = current.id;
+    }
+
+    const beforeUrl = resolveImageUrl(current.image_before_url, current.image_before_path);
+    const afterUrl = resolveImageUrl(current.image_after_url, current.image_after_path);
+    const rawScore = typeof current.surface_change_score === "number" ? current.surface_change_score : 0;
+    const scorePct = Math.round(Math.min(Math.max(rawScore, 0), 100));
+    const scoreDisplay = rawScore.toFixed(1) + " / 100";
+
+    const findings = Array.isArray(current.findings) && current.findings.length > 0
+      ? current.findings.map((f) => "<li>" + escapeHtml(cleanDisplayText(f)) + "</li>").join("")
+      : "<li>No notable surface anomaly flagged.</li>";
+
+    const metricsObj = current.metrics && typeof current.metrics === "object" ? current.metrics : {};
+    const metricPills = Object.keys(metricsObj)
+      .slice(0, 6)
+      .map((k) => {
+        const v = metricsObj[k];
+        const formatted = typeof v === "number" ? v.toFixed(2) : cleanDisplayText(v);
+        return "<span class='metric-pill'>" + escapeHtml(cleanDisplayText(k)) + ": <strong>" + escapeHtml(formatted) + "</strong></span>";
+      })
+      .join("");
+
+    const modeLabel = CAMERA_MODE_LABELS[current.camera_mode] || cleanDisplayText(current.camera_mode);
+    const provLabel = PROVIDER_LABELS[current.provider_used] || cleanDisplayText(current.provider_used);
+    byId("rind-provider-tag").textContent = provLabel;
+
+    box.innerHTML =
+      "<div class='rind-meta-badges'>" +
+      "<span class='badge badge-info'>" + escapeHtml(current.batch_id) + "</span>" +
+      "<span class='badge badge-info'>" + escapeHtml(modeLabel) + "</span>" +
+      "<span class='badge badge-ok'>" + escapeHtml(provLabel) + "</span>" +
+      "<span class='badge badge-info'>Day " + current.day_start + " to Day " + current.day_current + "</span>" +
+      "</div>" +
+      "<div class='rind-compare-grid'>" +
+      "<div class='rind-image-frame'>" +
+      "<div class='rind-image-caption'><span>Day " + current.day_start + " Baseline</span><span>Reference</span></div>" +
+      (beforeUrl
+        ? "<img src='" + escapeHtml(beforeUrl) + "' alt='Day " + current.day_start + " cheese rind photo'>"
+        : "<div class='rind-image-placeholder'>No baseline photo attached</div>") +
+      "</div>" +
+      "<div class='rind-image-frame'>" +
+      "<div class='rind-image-caption'><span>Day " + current.day_current + " Current</span><span>Inspected</span></div>" +
+      (afterUrl
+        ? "<img src='" + escapeHtml(afterUrl) + "' alt='Day " + current.day_current + " cheese rind photo'>"
+        : "<div class='rind-image-placeholder'>Image unavailable</div>") +
+      "</div>" +
+      "</div>" +
+      "<div class='score-bar-wrap'>" +
+      "<div class='score-bar-header'>" +
+      "<span class='mini-heading'>Surface Change Score</span>" +
+      "<strong class='mono'>" + scoreDisplay + "</strong>" +
+      "</div>" +
+      "<div class='score-bar-track'><div class='score-bar-fill" + (scorePct >= 35 ? " high" : "") + "' style='width:" + Math.max(2, scorePct) + "%'></div></div>" +
+      "</div>" +
+      "<p class='alert-detail'><strong>Summary:</strong> " + escapeHtml(cleanDisplayText(current.summary)) + "</p>" +
+      "<div><div class='mini-heading'>Findings</div><ul class='rind-findings'>" + findings + "</ul></div>" +
+      (metricPills ? "<div class='rind-metrics-pills'>" + metricPills + "</div>" : "") +
+      "<div class='disclaimer-box'>" + escapeHtml(cleanDisplayText(current.disclaimer)) + "</div>";
+
+    strip.hidden = state.rindAudits.length <= 1;
+    historyList.innerHTML = state.rindAudits
+      .map((r) => {
+        const cls = "history-chip" + (r.id === current.id ? " active" : "");
+        return (
+          "<button type='button' class='" + cls + "' data-audit-id='" + escapeHtml(r.id) + "'>" +
+          escapeHtml(r.batch_id) + " | Day " + r.day_current + " | " + formatTime(r.created_at) +
+          "</button>"
+        );
+      })
+      .join("");
+
+    historyList.querySelectorAll(".history-chip").forEach((btn) => {
+      btn.addEventListener("click", function () {
+        state.selectedAuditId = btn.getAttribute("data-audit-id");
+        renderRindAudits();
+      });
+    });
+  }
+
+  function extractTelemetryPayload(payload) {
+    const series =
+      payload.telemetry ||
+      payload.series ||
+      payload.aggregated ||
+      payload.points ||
+      (Array.isArray(payload) ? payload : []);
+
+    const rawSensors =
+      payload.sensors ||
+      payload.sensor_latest ||
+      payload.per_sensor ||
+      payload.latest_by_sensor ||
+      [];
+
+    let sensors = [];
+    if (Array.isArray(rawSensors)) {
+      sensors = rawSensors;
+    } else if (rawSensors && typeof rawSensors === "object") {
+      sensors = Object.keys(rawSensors).map((k) => Object.assign({ sensor_id: k }, rawSensors[k]));
+    }
+
+    const weather = payload.weather_covariates || payload.weather || [];
+    return { series, sensors, weather };
+  }
+
+  async function loadHealthAndCaves() {
+    const [healthRes, cavesRes] = await Promise.all([
+      apiFetch("/api/health"),
+      apiFetch("/api/caves"),
+    ]);
+    state.health = await healthRes.json();
+    const caves = await cavesRes.json();
+    if (Array.isArray(caves) && caves.length > 0) {
+      state.caves = caves;
+      const select = byId("cave-select");
+      select.innerHTML = caves
+        .map((c) => "<option value='" + escapeHtml(c.cave_id) + "'>" + escapeHtml(cleanDisplayText(c.name)) + "</option>")
+        .join("");
+      if (!state.currentCaveId || !caves.some((c) => c.cave_id === state.currentCaveId)) {
+        state.currentCaveId = caves[0].cave_id;
+      }
+      select.value = state.currentCaveId;
+      const activeCave = getCurrentCave();
+      state.useWeatherCovariates = hasMatchedWeather(activeCave);
+      state.showWeather = hasMatchedWeather(activeCave);
+      syncSiteCapabilityControls();
+    } else {
+      throw new Error("No monitoring sites returned by API.");
+    }
+    updateStatusBadge();
+  }
+
+  async function loadCaveData() {
+    if (!state.currentCaveId) return;
+    const cid = encodeURIComponent(state.currentCaveId);
+    const [telRes, alertsRes, rindRes] = await Promise.all([
+      apiFetch("/api/caves/" + cid + "/telemetry?hours=168"),
+      apiFetch("/api/caves/" + cid + "/alerts"),
+      apiFetch("/api/caves/" + cid + "/rind-audits"),
+    ]);
+
+    const telPayload = await telRes.json();
+    const parsed = extractTelemetryPayload(telPayload);
+    state.telemetrySeries = parsed.series;
+    state.sensors = parsed.sensors;
+    state.weatherSeries = hasMatchedWeather(getCurrentCave()) ? parsed.weather : [];
+
+    const alertsPayload = await alertsRes.json();
+    state.alerts = Array.isArray(alertsPayload) ? alertsPayload : [];
+
+    const rindPayload = await rindRes.json();
+    state.rindAudits = Array.isArray(rindPayload) ? rindPayload : [];
+    state.selectedAuditId = state.rindAudits.length > 0 ? state.rindAudits[0].id : null;
+
+    syncSiteCapabilityControls();
+    renderKpis();
+    renderSensors();
+    renderAlerts();
+    renderRindAudits();
+    renderForecastChart();
+  }
+
+  async function autoLoadBacktest() {
+    const caveIdAtStart = state.currentCaveId;
+    if (!caveIdAtStart) return;
+    const cid = encodeURIComponent(caveIdAtStart);
+    try {
+      const latestRes = await fetch("/api/caves/" + cid + "/backtest/latest");
+      if (latestRes.ok) {
+        const cached = await latestRes.json();
+        if (cached && cached.cave_id === caveIdAtStart && state.currentCaveId === caveIdAtStart) {
+          state.backtestReport = cached;
+          state.btWindow = "all";
+          renderBacktest(cached);
+          return;
+        }
+      }
+      // Run a fast initial 4 window backtest so visual explorer renders immediately
+      const runBackend = state.backend === "timestral-5m" ? "auto" : state.backend;
+      const runRes = await fetch("/api/caves/" + cid + "/backtest", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ backend: runBackend, windows: 4 }),
+      });
+      if (runRes.ok && state.currentCaveId === caveIdAtStart) {
+        const fresh = await runRes.json();
+        state.backtestReport = fresh;
+        state.btWindow = "all";
+        renderBacktest(fresh);
+      }
+    } catch (_) {
+      // Non blocking background load; user can still trigger manually
+    }
+  }
+
+  async function runForecast() {
+    if (!state.currentCaveId) return;
+    const btn = byId("run-forecast-btn");
+    btn.disabled = true;
+    btn.textContent = "Running Forecast";
+    try {
+      const cave = getCurrentCave();
+      const useCovariates = hasMatchedWeather(cave) ? state.useWeatherCovariates : false;
+      const isLightweight = state.backend === "timestral-5m";
+      const cid = encodeURIComponent(state.currentCaveId);
+      const res = await apiFetch("/api/caves/" + cid + "/forecast", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          horizon_hours: state.horizonHours,
+          backend: isLightweight ? "auto" : state.backend,
+          model_id: isLightweight ? "mistralai/Timestral-5M" : null,
+          scenario: state.scenario,
+          use_weather_covariates: useCovariates,
+        }),
+      });
+      const payload = await res.json();
+      state.forecast = payload.forecast || payload;
+
+      const isSim = Boolean(payload.simulated) || state.scenario !== "none";
+      if (isSim) {
+        state.simulatedForecast = true;
+        state.simulatedAlerts = Array.isArray(payload.alerts)
+          ? payload.alerts.map((a) => Object.assign({}, a, { simulated: true }))
+          : [];
+      } else {
+        state.simulatedForecast = false;
+        state.simulatedAlerts = [];
+        const alertRes = await apiFetch("/api/caves/" + cid + "/alerts");
+        const freshAlerts = await alertRes.json();
+        state.alerts = Array.isArray(freshAlerts) ? freshAlerts : [];
+      }
+
+      updateStatusBadge();
+      renderKpis();
+      renderForecastChart();
+      renderAlerts();
+      renderSensors();
+      hideBanner();
+    } catch (err) {
+      showBanner("Forecast failed: " + err.message, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Run Timestral Forecast";
+    }
+  }
+
+  async function runBacktest() {
+    if (!state.currentCaveId) return;
+    const btn = byId("run-backtest-btn");
+    const windows = parseInt(byId("backtest-windows-select").value, 10) || 8;
+    btn.disabled = true;
+    btn.textContent = "Running Benchmark";
+    try {
+      const cid = encodeURIComponent(state.currentCaveId);
+      const runBackend = state.backend === "timestral-5m" ? "auto" : state.backend;
+      const res = await apiFetch("/api/caves/" + cid + "/backtest", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ backend: runBackend, windows }),
+      });
+      state.backtestReport = await res.json();
+      state.btWindow = "all";
+      renderBacktest(state.backtestReport);
+      showBanner("Backtest complete using " + formatModelName(state.backtestReport.model_used) + ".", "ok");
+    } catch (err) {
+      showBanner("Backtest failed: " + err.message, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Run Backtest";
+    }
+  }
+
+  async function exportPdf() {
+    if (!state.currentCaveId) return;
+    const btn = byId("export-pdf-btn");
+    btn.disabled = true;
+    try {
+      const cid = encodeURIComponent(state.currentCaveId);
+      const res = await apiFetch("/api/caves/" + cid + "/compliance/pdf?days=7");
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "cheesestral-haccp-" + state.currentCaveId + ".pdf";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+      showBanner("HACCP compliance PDF downloaded.", "ok");
+    } catch (err) {
+      showBanner("PDF export failed: " + err.message, "error");
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function uploadCsv(evt) {
+    evt.preventDefault();
+    if (!state.currentCaveId) return;
+    const fileInput = byId("csv-file-input");
+    const formatSel = byId("csv-format-select");
+    const statusEl = byId("csv-upload-status");
+    const btn = byId("csv-upload-btn");
+
+    if (!fileInput.files || fileInput.files.length === 0) {
+      statusEl.className = "inline-status error";
+      statusEl.textContent = "Select a CSV or JSON file first.";
+      return;
+    }
+
+    const formData = new FormData();
+    formData.append("file", fileInput.files[0]);
+    formData.append("format", formatSel.value);
+
+    btn.disabled = true;
+    statusEl.className = "inline-status";
+    statusEl.textContent = "Importing logger readings.";
+
+    try {
+      const cid = encodeURIComponent(state.currentCaveId);
+      const res = await apiFetch("/api/caves/" + cid + "/ingest-csv", {
+        method: "POST",
+        body: formData,
+      });
+      const result = await res.json();
+      const sensors = Array.isArray(result.sensor_ids) ? result.sensor_ids.join(", ") : "";
+      statusEl.className = "inline-status ok";
+      statusEl.textContent = "Imported " + result.ingested_rows + " rows (" + sensors + ").";
+      fileInput.value = "";
+      await loadCaveData();
+    } catch (err) {
+      statusEl.className = "inline-status error";
+      statusEl.textContent = "Import failed: " + err.message;
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function runSampleRindInspection(sampleSet) {
+    if (!state.currentCaveId) return;
+    const procBtn = byId("run-sample-rind-btn");
+    const crBtn = byId("run-cridb-rind-btn");
+    const statusEl = byId("rind-status");
+    procBtn.disabled = true;
+    crBtn.disabled = true;
+    const isCridb = sampleSet === "cridb";
+    statusEl.className = "inline-status";
+    statusEl.textContent = isCridb ? "Running real CR IDB Day 18 versus Day 30 comparison." : "Running procedural sample comparison.";
+    try {
+      const cid = encodeURIComponent(state.currentCaveId);
+      const payload = {
+        batch_id: isCridb ? "CRIDB_WHEEL_01" : (byId("rind-batch-input").value.trim() || "BATCH_001"),
+        camera_mode: byId("rind-mode-select").value,
+        day_start: isCridb ? 18 : (parseInt(byId("rind-day-start").value, 10) || 1),
+        day_current: isCridb ? 30 : (parseInt(byId("rind-day-current").value, 10) || 21),
+        provider: byId("rind-provider-select").value,
+        use_sample: true,
+        sample_set: isCridb ? "cridb" : "procedural",
+      };
+      const res = await apiFetch("/api/caves/" + cid + "/rind-audits", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const audit = await res.json();
+      state.rindAudits.unshift(audit);
+      state.selectedAuditId = audit.id;
+      renderRindAudits();
+      statusEl.className = "inline-status ok";
+      statusEl.textContent =
+        (isCridb ? "CR IDB real wheel inspection" : "Sample inspection") +
+        " saved using " + (PROVIDER_LABELS[audit.provider_used] || cleanDisplayText(audit.provider_used)) + ".";
+    } catch (err) {
+      statusEl.className = "inline-status error";
+      statusEl.textContent = "Inspection failed: " + err.message;
+    } finally {
+      procBtn.disabled = false;
+      crBtn.disabled = false;
+    }
+  }
+
+  async function runCustomRindUpload(evt) {
+    evt.preventDefault();
+    if (!state.currentCaveId) return;
+    const afterInput = byId("rind-after-file");
+    const beforeInput = byId("rind-before-file");
+    const btn = byId("run-custom-rind-btn");
+    const statusEl = byId("rind-status");
+
+    if (!afterInput.files || afterInput.files.length === 0) {
+      statusEl.className = "inline-status error";
+      statusEl.textContent = "Select a Day N photo before running inspection.";
+      return;
+    }
+
+    const fd = new FormData();
+    fd.append("batch_id", byId("rind-batch-input").value.trim() || "BATCH_001");
+    fd.append("camera_mode", byId("rind-mode-select").value);
+    fd.append("day_start", String(parseInt(byId("rind-day-start").value, 10) || 1));
+    fd.append("day_current", String(parseInt(byId("rind-day-current").value, 10) || 21));
+    fd.append("provider", byId("rind-provider-select").value);
+    if (beforeInput.files && beforeInput.files.length > 0) {
+      fd.append("image_before", beforeInput.files[0]);
+    }
+    fd.append("image_after", afterInput.files[0]);
+
+    btn.disabled = true;
+    statusEl.className = "inline-status";
+    statusEl.textContent = "Analyzing uploaded rind images.";
+
+    try {
+      const cid = encodeURIComponent(state.currentCaveId);
+      const res = await apiFetch("/api/caves/" + cid + "/rind-audits", {
+        method: "POST",
+        body: fd,
+      });
+      const audit = await res.json();
+      state.rindAudits.unshift(audit);
+      state.selectedAuditId = audit.id;
+      renderRindAudits();
+      beforeInput.value = "";
+      afterInput.value = "";
+      statusEl.className = "inline-status ok";
+      statusEl.textContent = "Custom inspection saved using " + (PROVIDER_LABELS[audit.provider_used] || cleanDisplayText(audit.provider_used)) + ".";
+    } catch (err) {
+      statusEl.className = "inline-status error";
+      statusEl.textContent = "Upload inspection failed: " + err.message;
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  function wireEvents() {
+    byId("banner-close-btn").addEventListener("click", hideBanner);
+    byId("export-pdf-btn").addEventListener("click", exportPdf);
+    byId("run-forecast-btn").addEventListener("click", runForecast);
+    byId("run-backtest-btn").addEventListener("click", runBacktest);
+    byId("csv-upload-form").addEventListener("submit", uploadCsv);
+    byId("run-sample-rind-btn").addEventListener("click", () => runSampleRindInspection("procedural"));
+    byId("run-cridb-rind-btn").addEventListener("click", () => runSampleRindInspection("cridb"));
+    byId("rind-upload-form").addEventListener("submit", runCustomRindUpload);
+
+    byId("clear-sim-btn").addEventListener("click", async function () {
+      state.scenario = "none";
+      byId("scenario-select").value = "none";
+      state.simulatedForecast = false;
+      state.simulatedAlerts = [];
+      await runForecast();
+    });
+
+    byId("cave-select").addEventListener("change", async function (evt) {
+      state.currentCaveId = evt.target.value;
+      state.forecast = null;
+      state.backtestReport = null;
+      state.btWindow = "all";
+      state.simulatedForecast = false;
+      state.simulatedAlerts = [];
+      state.scenario = "none";
+      byId("scenario-select").value = "none";
+      const nextCave = getCurrentCave();
+      state.useWeatherCovariates = hasMatchedWeather(nextCave);
+      state.showWeather = hasMatchedWeather(nextCave);
+      syncSiteCapabilityControls();
+      renderBacktest(null);
+      try {
+        await loadCaveData();
+        await runForecast();
+        autoLoadBacktest();
+      } catch (err) {
+        showBanner("Failed to switch site: " + err.message, "error");
+      }
+    });
+
+    byId("metric-toggle").querySelectorAll(".seg-btn").forEach((btn) => {
+      btn.addEventListener("click", function () {
+        if (btn.disabled) return;
+        byId("metric-toggle").querySelectorAll(".seg-btn").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        state.metric = btn.getAttribute("data-metric");
+        renderForecastChart();
+      });
+    });
+
+    byId("bt-metric-toggle").querySelectorAll(".seg-btn").forEach((btn) => {
+      btn.addEventListener("click", function () {
+        if (btn.disabled) return;
+        byId("bt-metric-toggle").querySelectorAll(".seg-btn").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        state.btMetric = btn.getAttribute("data-metric");
+        renderBacktestExplorer();
+      });
+    });
+
+    byId("bt-show-baseline").addEventListener("change", function (evt) {
+      state.btShowBaseline = evt.target.checked;
+      renderBacktestExplorer();
+    });
+
+    byId("bt-show-28m").addEventListener("change", function (evt) {
+      state.btShow28m = evt.target.checked;
+      renderBacktestExplorer();
+    });
+
+    byId("bt-show-misses").addEventListener("change", function (evt) {
+      state.btShowMisses = evt.target.checked;
+      renderBacktestExplorer();
+    });
+
+    byId("horizon-toggle").querySelectorAll(".seg-btn").forEach((btn) => {
+      btn.addEventListener("click", function () {
+        byId("horizon-toggle").querySelectorAll(".seg-btn").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        state.horizonHours = parseInt(btn.getAttribute("data-horizon"), 10) || 24;
+      });
+    });
+
+    byId("use-weather-covariates-toggle").addEventListener("change", function (evt) {
+      state.useWeatherCovariates = evt.target.checked;
+    });
+
+    byId("overlay-weather-toggle").addEventListener("change", function (evt) {
+      state.showWeather = evt.target.checked;
+      renderForecastChart();
+    });
+
+    byId("scenario-select").addEventListener("change", function (evt) {
+      state.scenario = evt.target.value;
+    });
+
+    byId("backend-select").addEventListener("change", function (evt) {
+      state.backend = evt.target.value;
+    });
+
+    byId("alert-filter-toggle").querySelectorAll(".seg-btn").forEach((btn) => {
+      btn.addEventListener("click", function () {
+        byId("alert-filter-toggle").querySelectorAll(".seg-btn").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        state.alertFilter = btn.getAttribute("data-filter");
+        renderAlerts();
+      });
+    });
+  }
+
+  async function init() {
+    wireEvents();
+    try {
+      await loadHealthAndCaves();
+      await loadCaveData();
+      await runForecast();
+      autoLoadBacktest();
+    } catch (err) {
+      updateStatusBadge();
+      showBanner("Initial connection notice: " + err.message, "error");
+    }
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", init);
+  } else {
+    init();
+  }
+})();

@@ -1,0 +1,116 @@
+{
+  "generated_at": "2026-12-29T12:42:00Z",
+  "datasets": [
+    {
+      "name": "zenodo_15130001_cold_storage",
+      "site_id": "hohenheim-cold-room",
+      "source_url": "https://zenodo.org/api/records/15130001",
+      "doi": "10.5281/zenodo.15130001",
+      "license": "CC-BY-4.0",
+      "location": "University of Hohenheim, Stuttgart, Germany",
+      "coordinates": [48.7124, 9.2116],
+      "scaling_applied": false,
+      "synthesized_actuators": false,
+      "has_humidity": true,
+      "local_dir": "data/raw/zenodo_cold_storage",
+      "date_range_utc": ["2024-09-02T09:35:25Z", "2024-09-11T11:24:55Z"],
+      "active_sensors": [
+        "SENSOR04_preprocessed.csv",
+        "SENSOR06_preprocessed.csv",
+        "SENSOR07_preprocessed.csv",
+        "SENSOR08_preprocessed.csv"
+      ],
+      "event_log": "experiment_actions.csv"
+    },
+    {
+      "name": "zenodo_23401404_ahu03",
+      "site_id": "hospital-ahu03",
+      "source_url": "https://zenodo.org/api/records/23401404",
+      "doi": "10.5281/zenodo.23401404",
+      "license": "CC-BY-4.0",
+      "location": "Hospital air handling unit (anonymized coordinates)",
+      "coordinates": null,
+      "has_matched_weather": false,
+      "has_humidity": true,
+      "scaling_applied": false,
+      "synthesized_actuators": false,
+      "real_actuator_channels": ["Cold_Valve2"],
+      "labeled_faults": ["Damper (fault_code=1)", "Valve (fault_code=2)"],
+      "local_dir": "data/raw/zenodo_hvac",
+      "files": [
+        "myData_AHU03.xlsx",
+        "ahu03_binned_240.csv"
+      ]
+    },
+    {
+      "name": "cheese_factory_wip_2021",
+      "site_id": "cheese-factory-wip",
+      "source_url": "https://github.com/cnrd-dev/cheese-factory",
+      "license": "GPL-3.0",
+      "author": "Coenraad Pretorius",
+      "location": "Artisan cheese factory WIP cold room (anonymized coordinates)",
+      "coordinates": null,
+      "has_matched_weather": true,
+      "weather_source": "Measured on site Ext_temp column",
+      "has_humidity": false,
+      "scaling_applied": false,
+      "synthesized_actuators": false,
+      "real_actuator_channels": ["WIP_current"],
+      "local_dir": "data/raw/cheese_factory",
+      "selected_window_utc": ["2021-05-24T08:00:00Z", "2021-06-17T23:59:00Z"],
+      "files": [
+        "SensorData_1min_202108022132.csv",
+        "README.md"
+      ]
+    }
+  ],
+  "image_datasets": [
+    {
+      "name": "CR-IDB Podda-Granarolo ripening wheels",
+      "source_url": "https://api.figshare.com/v2/articles/25756239",
+      "doi": "10.6084/m9.figshare.25756239.v1",
+      "license": "CC-BY-4.0 (Figshare public research dataset)",
+      "authors": "Alessandra Perniciano, Luca Zedda, Andrea Loddo, Cecilia Di Ruberto, Barbara Pes",
+      "archive_source": "IDB-1.zip",
+      "resolution": [1800, 1800],
+      "files": [
+        {
+          "local_path": "data/sample/rind_photos/cridb_day18_wheel.jpg",
+          "source_entry": "Podda-Granarolo/Day18/DSC_7044.JPG",
+          "day": 18,
+          "bytes": 257242
+        },
+        {
+          "local_path": "data/sample/rind_photos/cridb_day30_wheel.jpg",
+          "source_entry": "Podda-Granarolo/Day30/DSC_7205.JPG",
+          "day": 30,
+          "bytes": 273148
+        }
+      ]
+    }
+  ],
+  "weather_covariates": [
+    {
+      "cave_id": "hohenheim-cold-room",
+      "source": "historical_forecast",
+      "api_url": "https://historical-forecast-api.open-meteo.com/v1/forecast",
+      "location": "Stuttgart Hohenheim",
+      "latitude": 48.7124,
+      "longitude": 9.2116,
+      "date_range_utc": ["2024-09-01", "2024-09-14"],
+      "local_file": "data/raw/weather_cache/hohenheim-cold-room_historical_forecast_2024-09-01_2024-09-14.json"
+    }
+  ],
+  "models": [
+    {
+      "model_id": "mistralai/Timestral-5M",
+      "local_cache_snapshot": "/Users/gabriel/.cache/huggingface/hub/models--mistralai--Timestral-5M/snapshots/bdd20cfc15a3fea0e4cb5ccef37f8d3ca7aa335f",
+      "offline_ready": true
+    },
+    {
+      "model_id": "mistralai/Timestral-28M",
+      "local_cache_snapshot": "/Users/gabriel/.cache/huggingface/hub/models--mistralai--Timestral-28M/snapshots/49b26409ac87b5935539a5d8ffe7f397b720db47",
+      "offline_ready": true
+    }
+  ]
+}
