@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import io
 import mimetypes
+import os
 import uuid
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal
 
@@ -265,14 +266,75 @@ def _invoke_detectors(cave: Any, forecast: Any, telemetry: list[Any], simulated:
         return alerts
 
 
-def create_app(state: AppState | None = None) -> FastAPI:
+def _compute_and_cache_real_forecast(
+    app_state: AppState,
+    cave: Any,
+    horizon_hours: int = 24,
+    backend: str = "auto",
+    model_id: str | None = None,
+    use_weather_covariates: bool = True,
+) -> tuple[Any, list[Any]]:
+    """Run a real non simulated forecast, persist alerts, and cache the result with timestamp."""
+    target_db = app_state.ensure_initialized()
+    telemetry = haccp.get_telemetry(cave.cave_id, db_path=target_db)
+    if not telemetry:
+        raise ValueError("No telemetry readings exist for this site yet.")
+    use_weather = bool(use_weather_covariates and cave.has_matched_weather)
+    weather = app_state.get_cave_weather(cave) if use_weather else []
+    engine = app_state.get_engine(model_id=model_id)
+    forecast = _invoke_engine_forecast(
+        engine=engine,
+        cave=cave,
+        telemetry=telemetry,
+        weather=weather if weather else None,
+        horizon_hours=horizon_hours,
+        backend=backend,
+        use_weather_covariates=use_weather,
+    )
+    alerts = _invoke_detectors(
+        cave=cave,
+        forecast=forecast,
+        telemetry=telemetry,
+        simulated=False,
+    )
+    if alerts:
+        haccp.save_alerts(alerts, db_path=target_db)
+    app_state.cache_forecast(cave.cave_id, forecast)
+    return forecast, alerts
+
+
+def create_app(state: AppState | None = None, enable_auto_forecast: bool = True) -> FastAPI:
     """Build and configure the FastAPI application instance."""
     app_state = state or get_app_state()
+
+    def run_auto_forecast_cycle() -> int:
+        target_db = app_state.ensure_initialized(seed_if_empty=True)
+        caves = haccp.list_caves(db_path=target_db)
+        completed = 0
+        for cave in caves:
+            telemetry = haccp.get_telemetry(cave.cave_id, db_path=target_db)
+            if not telemetry:
+                continue
+            _compute_and_cache_real_forecast(
+                app_state=app_state,
+                cave=cave,
+                horizon_hours=24,
+                backend="auto",
+                use_weather_covariates=True,
+            )
+            completed += 1
+        return completed
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         app_state.ensure_initialized(seed_if_empty=True)
-        yield
+        interval = int(get_settings().auto_forecast_interval_seconds)
+        if enable_auto_forecast and interval > 0 and not os.environ.get("PYTEST_CURRENT_TEST"):
+            app_state.start_auto_forecast_scheduler(run_auto_forecast_cycle, interval)
+        try:
+            yield
+        finally:
+            app_state.stop_auto_forecast_scheduler()
 
     application = FastAPI(
         title="Cheesestral API",
@@ -281,6 +343,7 @@ def create_app(state: AppState | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     application.state.cheesestral = app_state
+    application.state.run_auto_forecast_cycle = run_auto_forecast_cycle
 
     application.add_middleware(
         CORSMiddleware,
@@ -385,6 +448,65 @@ def create_app(state: AppState | None = None) -> FastAPI:
             "forecast": forecast.model_dump(mode="json"),
             "alerts": [alert.model_dump(mode="json") for alert in alerts],
             "simulated": is_simulated,
+        }
+
+    @application.get("/api/caves/{cave_id}/forecast/latest")
+    def get_latest_forecast(cave_id: str) -> dict[str, Any]:
+        try:
+            cave = app_state.get_cave_or_raise(cave_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+        target_db = app_state.ensure_initialized()
+        interval = int(get_settings().auto_forecast_interval_seconds)
+        cached_fc, generated_at = app_state.get_cached_forecast_meta(cave.cave_id)
+        now = datetime.now(timezone.utc)
+        is_fresh = (
+            cached_fc is not None
+            and generated_at is not None
+            and (interval <= 0 or (now - generated_at).total_seconds() < interval)
+        )
+        if is_fresh:
+            forecast = cached_fc
+            cached = True
+        else:
+            try:
+                forecast, _ = _compute_and_cache_real_forecast(
+                    app_state=app_state,
+                    cave=cave,
+                    horizon_hours=24,
+                    backend="auto",
+                    use_weather_covariates=True,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=500,
+                    detail=f"Automatic forecast computation failed: {exc}",
+                ) from exc
+            _, generated_at = app_state.get_cached_forecast_meta(cave.cave_id)
+            cached = False
+
+        persisted_alerts = haccp.list_alerts(
+            cave_id=cave.cave_id,
+            include_acknowledged=True,
+            db_path=target_db,
+        )
+        real_alerts = [a for a in persisted_alerts if not getattr(a, "simulated", False)]
+        next_refresh = (
+            (generated_at + timedelta(seconds=interval)).isoformat()
+            if generated_at is not None and interval > 0
+            else None
+        )
+        return {
+            "forecast": forecast.model_dump(mode="json"),
+            "alerts": [alert.model_dump(mode="json") for alert in real_alerts],
+            "simulated": False,
+            "cached": cached,
+            "generated_at": generated_at.isoformat() if generated_at is not None else None,
+            "next_refresh_at": next_refresh,
+            "auto_forecast_interval_seconds": interval,
         }
 
     @application.post("/api/caves/{cave_id}/ingest-csv")

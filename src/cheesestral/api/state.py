@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import threading
-from datetime import timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
+
+logger = logging.getLogger(__name__)
 
 from cheesestral.compliance import haccp
 from cheesestral.edge.collector import EdgeCollectorDaemon, WatchedFolderCollector
@@ -79,11 +82,14 @@ class AppState:
         self._explicit_db_path = Path(db_path) if db_path is not None else None
         self._lock = threading.RLock()
         self._last_forecasts: dict[str, ForecastResult] = {}
+        self._last_forecast_at: dict[str, datetime] = {}
         self._backtest_cache: dict[tuple[str, int], dict[str, Any]] = {}
         self._latest_backtest: dict[str, dict[str, Any]] = {}
         self._engines: dict[str, TimestralEngine] = {}
         self._dispatcher: AlertDispatcher | None = None
         self._collector: EdgeCollectorDaemon | None = None
+        self._auto_forecast_stop = threading.Event()
+        self._auto_forecast_thread: threading.Thread | None = None
 
     @property
     def db_path(self) -> Path:
@@ -236,6 +242,7 @@ class AppState:
             "available_models": available_models,
             "offline_ready": offline_ready,
             "cridb_available": has_cridb_samples,
+            "auto_forecast_interval_seconds": int(settings.auto_forecast_interval_seconds),
         }
 
     def get_cave_or_raise(self, cave_id: str) -> CaveConfig:
@@ -279,16 +286,58 @@ class AppState:
         """Store the latest real (non simulated) forecast per site for PDF enrichment."""
         with self._lock:
             self._last_forecasts[cave_id] = result
+            self._last_forecast_at[cave_id] = datetime.now(timezone.utc)
 
     def get_cached_forecast(self, cave_id: str) -> ForecastResult | None:
         """Retrieve the most recent real forecast generated for a site if available."""
         with self._lock:
             return self._last_forecasts.get(cave_id)
 
+    def get_cached_forecast_meta(self, cave_id: str) -> tuple[ForecastResult | None, datetime | None]:
+        """Retrieve the most recent real forecast and its UTC generation timestamp."""
+        with self._lock:
+            return self._last_forecasts.get(cave_id), self._last_forecast_at.get(cave_id)
+
+    def start_auto_forecast_scheduler(
+        self,
+        runner: Callable[[], None],
+        interval_seconds: int,
+    ) -> None:
+        """Run automatic background forecasting immediately on start and every interval_seconds."""
+        interval = max(1, int(interval_seconds))
+        with self._lock:
+            if self._auto_forecast_thread is not None and self._auto_forecast_thread.is_alive():
+                return
+            self._auto_forecast_stop.clear()
+
+            def _loop() -> None:
+                while not self._auto_forecast_stop.is_set():
+                    try:
+                        runner()
+                    except Exception:
+                        logger.exception("Automatic forecast cycle failed")
+                    if self._auto_forecast_stop.wait(interval):
+                        break
+
+            thread = threading.Thread(
+                target=_loop,
+                name="cheesestral-auto-forecast",
+                daemon=True,
+            )
+            self._auto_forecast_thread = thread
+            thread.start()
+
+    def stop_auto_forecast_scheduler(self) -> None:
+        """Signal the background auto forecast thread to stop cleanly."""
+        with self._lock:
+            self._auto_forecast_stop.set()
+            self._auto_forecast_thread = None
+
     def reset_cached_forecasts(self) -> None:
         """Clear cached forecasts and backtests when new telemetry is ingested or in tests."""
         with self._lock:
             self._last_forecasts.clear()
+            self._last_forecast_at.clear()
             self._backtest_cache.clear()
             self._latest_backtest.clear()
 
@@ -296,6 +345,7 @@ class AppState:
         """Clear cached forecasts and backtests for one site after fresh live push readings."""
         with self._lock:
             self._last_forecasts.pop(cave_id, None)
+            self._last_forecast_at.pop(cave_id, None)
             self._latest_backtest.pop(cave_id, None)
             keys = [k for k in self._backtest_cache if k[0] == cave_id]
             for key in keys:

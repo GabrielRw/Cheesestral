@@ -522,3 +522,35 @@ def test_round5_edge_push_watchdog_and_notifications(client: TestClient) -> None
     assert deliveries_resp.status_code == 200
     rows = deliveries_resp.json()
     assert len(rows) >= len(deliveries_sent)
+
+
+def test_latest_forecast_auto_cache_and_cycle(tmp_path: Path) -> None:
+    db_file = tmp_path / "auto_fc.db"
+    state = AppState(db_path=db_file)
+    state.ensure_initialized(seed_if_empty=True)
+    app = create_app(state=state, enable_auto_forecast=False)
+    client = TestClient(app)
+
+    health = client.get("/api/health").json()
+    assert health["auto_forecast_interval_seconds"] == 3600
+
+    first = client.get("/api/caves/cheese-factory-wip/forecast/latest")
+    assert first.status_code == 200
+    body1 = first.json()
+    assert body1["cached"] is False
+    assert body1["simulated"] is False
+    assert body1["generated_at"] is not None
+    assert body1["next_refresh_at"] is not None
+    assert body1["auto_forecast_interval_seconds"] == 3600
+
+    second = client.get("/api/caves/cheese-factory-wip/forecast/latest")
+    assert second.status_code == 200
+    body2 = second.json()
+    assert body2["cached"] is True
+    assert body2["generated_at"] == body1["generated_at"]
+
+    completed = app.state.run_auto_forecast_cycle()
+    assert completed >= 1
+    third = client.get("/api/caves/hohenheim-cold-room/forecast/latest")
+    assert third.status_code == 200
+    assert third.json()["cached"] is True

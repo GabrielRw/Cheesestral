@@ -126,6 +126,7 @@
       weatherSeries,
       showWeather,
       cave,
+      historyHours,
     } = options;
 
     const unit = metric === "humidity" ? "% RH" : "°C";
@@ -184,6 +185,38 @@
       return;
     }
     if (emptyEl) emptyEl.hidden = true;
+
+    const histKeepHours = typeof historyHours === "number" && historyHours > 0 ? historyHours : 0;
+    if (histKeepHours > 0 && histTimes.length > 0) {
+      let lastHistMs = null;
+      for (let i = histTimes.length - 1; i >= 0; i--) {
+        const parsed = Date.parse(histTimes[i]);
+        if (!Number.isNaN(parsed)) {
+          lastHistMs = parsed;
+          break;
+        }
+      }
+      if (lastHistMs !== null) {
+        const cutoffMs = lastHistMs - histKeepHours * 3600 * 1000;
+        const nextTimes = [];
+        const nextVals = [];
+        for (let i = 0; i < histTimes.length; i++) {
+          const parsed = Date.parse(histTimes[i]);
+          if (!Number.isNaN(parsed) && parsed >= cutoffMs) {
+            nextTimes.push(histTimes[i]);
+            nextVals.push(histVals[i]);
+          }
+        }
+        if (nextTimes.length >= 16) {
+          histTimes = nextTimes;
+          histVals = nextVals;
+        } else if (histTimes.length > 16) {
+          const startIdx = histTimes.length - 16;
+          histTimes = histTimes.slice(startIdx);
+          histVals = histVals.slice(startIdx);
+        }
+      }
+    }
 
     const allPoints = [];
     for (let i = 0; i < histTimes.length; i++) {
@@ -1175,6 +1208,38 @@
   function renderAllWindowsCharts(mainContainer, subContainer, tooltipEl, traces, opts) {
     const { metric, showBaseline, show28m, showMisses } = opts;
     const sampleSeries = getTraceMetricSeries(traces[0], metric);
+    const histKeepHours = typeof historyHours === "number" && historyHours > 0 ? historyHours : 0;
+    if (histKeepHours > 0 && histTimes.length > 0) {
+      let lastHistMs = null;
+      for (let i = histTimes.length - 1; i >= 0; i--) {
+        const parsed = Date.parse(histTimes[i]);
+        if (!Number.isNaN(parsed)) {
+          lastHistMs = parsed;
+          break;
+        }
+      }
+      if (lastHistMs !== null) {
+        const cutoffMs = lastHistMs - histKeepHours * 3600 * 1000;
+        const nextTimes = [];
+        const nextVals = [];
+        for (let i = 0; i < histTimes.length; i++) {
+          const parsed = Date.parse(histTimes[i]);
+          if (!Number.isNaN(parsed) && parsed >= cutoffMs) {
+            nextTimes.push(histTimes[i]);
+            nextVals.push(histVals[i]);
+          }
+        }
+        if (nextTimes.length >= 16) {
+          histTimes = nextTimes;
+          histVals = nextVals;
+        } else if (histTimes.length > 16) {
+          const startIdx = histTimes.length - 16;
+          histTimes = histTimes.slice(startIdx);
+          histVals = histVals.slice(startIdx);
+        }
+      }
+    }
+
     const allPoints = [];
 
     traces.forEach((tr) => {
@@ -1519,10 +1584,26 @@
     }
   }
 
-  function renderImputationChart(container, report) {
+  function renderImputationChart(container, report, tooltipEl, opts) {
     const oldSvg = container.querySelector("svg");
     if (oldSvg) oldSvg.remove();
     const emptyEl = container.querySelector(".chart-empty");
+    if (tooltipEl) tooltipEl.hidden = true;
+
+    const labels = Object.assign(
+      {
+        title: "TEMPERATURE (°C) OUTAGE RECONSTRUCTION",
+        simulatedGap: "SIMULATED OUTAGE",
+        sensorDropout: "SENSOR DROPOUT",
+        measured: "Measured",
+        missing: "Missing reading",
+        bidir: "Bidirectional P50",
+        band: "P10 to P90",
+        linear: "Linear",
+        truth: "Ground Truth",
+      },
+      opts || {}
+    );
 
     if (!report || !Array.isArray(report.timestamps) || report.timestamps.length === 0) {
       if (emptyEl) {
@@ -1571,13 +1652,14 @@
     for (let i = startIdx; i <= endIdx; i++) {
       const tMs = Date.parse(allTs[i]);
       if (Number.isNaN(tMs)) continue;
-      viewPts.push({ tMs, obs: num(obs[i]) });
+      viewPts.push({ iso: allTs[i], tMs, obs: num(obs[i]) });
     }
     const gPts = [];
     for (let i = 0; i < (gap.timestamps || []).length; i++) {
       const tMs = Date.parse(gap.timestamps[i]);
       if (Number.isNaN(tMs)) continue;
       gPts.push({
+        iso: gap.timestamps[i],
         tMs,
         p10: num(gap.p10[i]),
         p50: num(gap.p50[i]),
@@ -1637,7 +1719,7 @@
     el("line", { x1: gx2, x2: gx2, y1: margin.top, y2: margin.top + plotH, stroke: "#FF7000", "stroke-width": 1, "stroke-dasharray": "3,3" }, svg);
 
     const gLbl = el("text", { x: (gx1 + gx2) / 2, y: margin.top + 12, "text-anchor": "middle", fill: "#A84A00", "font-family": "ui-monospace, SF Mono, Menlo, monospace", "font-size": "9", "font-weight": "700" }, svg);
-    gLbl.textContent = report.simulated_gap ? "SIMULATED OUTAGE" : "SENSOR DROPOUT";
+    gLbl.textContent = report.simulated_gap ? labels.simulatedGap : labels.sensorDropout;
 
     el("rect", { x: margin.left, y: margin.top, width: plotW, height: plotH, fill: "none", stroke: "#141414", "stroke-width": 1 }, svg);
 
@@ -1682,7 +1764,7 @@
     }
 
     const title = el("text", { x: margin.left, y: 14, fill: "#141414", "font-family": "ui-monospace, SF Mono, Menlo, monospace", "font-size": "10", "font-weight": "700" }, svg);
-    title.textContent = "BLACK: MEASURED | RED: BIDIRECTIONAL P50 | ORANGE: P10 TO P90 | GRAY: LINEAR" + (report.simulated_gap ? " | BLUE: TRUTH" : "");
+    title.textContent = labels.title;
 
     for (let i = 0; i <= 4; i++) {
       const tk = minT + (i / 4) * spanT;
@@ -1697,7 +1779,190 @@
       lbl.textContent = formatTickTime(new Date(tk).toISOString(), spanT);
     }
 
+    // Hover crosshair and tooltip
+    const hoverLine = el("line", {
+      x1: margin.left,
+      x2: margin.left,
+      y1: margin.top,
+      y2: margin.top + plotH,
+      stroke: "#4D4942",
+      "stroke-width": 1,
+      "stroke-dasharray": "2,2",
+      visibility: "hidden",
+    }, svg);
+    const hoverDot = el("circle", {
+      cx: 0,
+      cy: 0,
+      r: 3.5,
+      fill: "#FF7000",
+      stroke: "#141414",
+      "stroke-width": 1,
+      visibility: "hidden",
+    }, svg);
+
+    const gapMap = new Map();
+    gPts.forEach((gp) => gapMap.set(gp.tMs, gp));
+    const lookupPts = viewPts.map((vp) => ({
+      tMs: vp.tMs,
+      iso: vp.iso,
+      obs: vp.obs,
+      gap: gapMap.get(vp.tMs) || null,
+    }));
+
+    const overlay = el("rect", {
+      x: margin.left,
+      y: margin.top,
+      width: plotW,
+      height: plotH,
+      fill: "transparent",
+      cursor: "crosshair",
+    }, svg);
+
+    overlay.addEventListener("mousemove", function (evt) {
+      if (lookupPts.length === 0) return;
+      const rect = svg.getBoundingClientRect();
+      const svgX = ((evt.clientX - rect.left) / rect.width) * width;
+      const targetT = minT + ((svgX - margin.left) / plotW) * spanT;
+      let nearest = lookupPts[0];
+      let bestDiff = Math.abs(nearest.tMs - targetT);
+      for (let i = 1; i < lookupPts.length; i++) {
+        const diff = Math.abs(lookupPts[i].tMs - targetT);
+        if (diff < bestDiff) {
+          bestDiff = diff;
+          nearest = lookupPts[i];
+        }
+      }
+      const nx = xOf(nearest.tMs);
+      hoverLine.setAttribute("x1", nx.toFixed(1));
+      hoverLine.setAttribute("x2", nx.toFixed(1));
+      hoverLine.setAttribute("visibility", "visible");
+
+      const dotVal = nearest.gap && nearest.gap.p50 !== null ? nearest.gap.p50 : nearest.obs;
+      if (dotVal !== null) {
+        hoverDot.setAttribute("cx", nx.toFixed(1));
+        hoverDot.setAttribute("cy", yOf(dotVal).toFixed(1));
+        hoverDot.setAttribute("visibility", "visible");
+      } else {
+        hoverDot.setAttribute("visibility", "hidden");
+      }
+
+      if (tooltipEl) {
+        const rows = ["<div class='tt-time'>" + formatShortTime(nearest.iso) + " UTC</div>"];
+        if (nearest.gap) {
+          rows.push("<div>" + labels.bidir + ": <strong>" + (nearest.gap.p50 !== null ? nearest.gap.p50.toFixed(2) + " °C" : "N/A") + "</strong></div>");
+          if (nearest.gap.p10 !== null && nearest.gap.p90 !== null) {
+            rows.push("<div>" + labels.band + ": " + nearest.gap.p10.toFixed(2) + " to " + nearest.gap.p90.toFixed(2) + " °C</div>");
+          }
+          rows.push("<div>" + labels.linear + ": " + (nearest.gap.lin !== null ? nearest.gap.lin.toFixed(2) + " °C" : "N/A") + "</div>");
+          if (nearest.gap.gt !== null) {
+            rows.push("<div>" + labels.truth + ": " + nearest.gap.gt.toFixed(2) + " °C</div>");
+          }
+        } else {
+          rows.push("<div>" + labels.measured + ": <strong>" + (nearest.obs !== null ? nearest.obs.toFixed(2) + " °C" : labels.missing) + "</strong></div>");
+        }
+        tooltipEl.innerHTML = rows.join("");
+        tooltipEl.hidden = false;
+        const cRect = container.getBoundingClientRect();
+        const relX = evt.clientX - cRect.left;
+        const relY = evt.clientY - cRect.top;
+        const tipW = tooltipEl.offsetWidth || 195;
+        tooltipEl.style.left = (relX + 14 + tipW > cRect.width ? Math.max(8, relX - tipW - 14) : relX + 14) + "px";
+        tooltipEl.style.top = Math.max(8, Math.min(relY - 12, cRect.height - 110)) + "px";
+      }
+    });
+
+    overlay.addEventListener("mouseleave", function () {
+      hoverLine.setAttribute("visibility", "hidden");
+      hoverDot.setAttribute("visibility", "hidden");
+      if (tooltipEl) tooltipEl.hidden = true;
+    });
+
     container.appendChild(svg);
+  }
+
+  function renderWindowSparkline(container, telemetrySeries, opts) {
+    if (!container) return;
+    container.innerHTML = "";
+    const pts = Array.isArray(telemetrySeries) ? telemetrySeries.slice(-32) : [];
+    const valid = pts
+      .map((p, idx) => ({ idx, iso: p.timestamp, val: num(p.temperature_c) }))
+      .filter((p) => p.val !== null);
+
+    if (valid.length < 2) {
+      container.hidden = true;
+      return;
+    }
+
+    const cave = opts && opts.cave ? opts.cave : null;
+    const titleText = opts && opts.title ? opts.title : "CLASSIFIED WINDOW (32 STEPS)";
+    const vals = valid.map((p) => p.val);
+    let yMin = Math.min(...vals);
+    let yMax = Math.max(...vals);
+    const delta = yMax - yMin;
+    let targetLow = null;
+    let targetHigh = null;
+    if (cave && typeof cave.target_temp_c === "number" && typeof cave.temp_tolerance_c === "number") {
+      targetLow = cave.target_temp_c - cave.temp_tolerance_c;
+      targetHigh = cave.target_temp_c + cave.temp_tolerance_c;
+      yMin = Math.min(yMin, targetLow);
+      yMax = Math.max(yMax, targetHigh);
+    }
+    const pad = Math.max((yMax - yMin) * 0.16, 0.35);
+    yMin -= pad;
+    yMax += pad;
+    const ySpan = Math.max(yMax - yMin, 1e-6);
+
+    const width = 520;
+    const height = 112;
+    const margin = { top: 22, right: 14, bottom: 20, left: 40 };
+    const plotW = width - margin.left - margin.right;
+    const plotH = height - margin.top - margin.bottom;
+    const xMax = Math.max(pts.length - 1, 1);
+    const xOf = (idx) => margin.left + (idx / xMax) * plotW;
+    const yOf = (val) => margin.top + plotH - ((val - yMin) / ySpan) * plotH;
+
+    const svg = el("svg", {
+      viewBox: "0 0 " + width + " " + height,
+      role: "img",
+      "aria-label": "Classified window temperature sparkline",
+    });
+
+    if (targetLow !== null && targetHigh !== null) {
+      const tyTop = yOf(targetHigh);
+      const tyBot = yOf(targetLow);
+      el("rect", {
+        x: margin.left,
+        y: tyTop,
+        width: plotW,
+        height: Math.max(tyBot - tyTop, 1),
+        fill: "#ECF5EE",
+        "fill-opacity": "0.55",
+      }, svg);
+    }
+
+    const lineD = valid
+      .map((p, i) => (i === 0 ? "M" : "L") + xOf(p.idx).toFixed(1) + "," + yOf(p.val).toFixed(1))
+      .join(" ");
+    el("path", { d: lineD, fill: "none", stroke: "#141414", "stroke-width": 1.8 }, svg);
+
+    const lastPt = valid[valid.length - 1];
+    el("circle", { cx: xOf(lastPt.idx), cy: yOf(lastPt.val), r: 3, fill: "#FF7000" }, svg);
+
+    const minT = el("text", { x: margin.left - 6, y: yOf(Math.min(...vals)) + 3, "text-anchor": "end", fill: "#4D4942", "font-family": "ui-monospace, SF Mono, Menlo, monospace", "font-size": "9.5" }, svg);
+    minT.textContent = Math.min(...vals).toFixed(1);
+    const maxT = el("text", { x: margin.left - 6, y: yOf(Math.max(...vals)) + 3, "text-anchor": "end", fill: "#4D4942", "font-family": "ui-monospace, SF Mono, Menlo, monospace", "font-size": "9.5" }, svg);
+    maxT.textContent = Math.max(...vals).toFixed(1);
+
+    const header = el("text", { x: margin.left, y: 13, fill: "#4D4942", "font-family": "ui-monospace, SF Mono, Menlo, monospace", "font-size": "9.5", "font-weight": "700" }, svg);
+    header.textContent = titleText + " | DELTA " + delta.toFixed(2) + " °C";
+
+    const firstLbl = el("text", { x: margin.left, y: height - 5, fill: "#4D4942", "font-family": "ui-monospace, SF Mono, Menlo, monospace", "font-size": "9" }, svg);
+    firstLbl.textContent = formatShortTime(valid[0].iso);
+    const lastLbl = el("text", { x: margin.left + plotW, y: height - 5, "text-anchor": "end", fill: "#4D4942", "font-family": "ui-monospace, SF Mono, Menlo, monospace", "font-size": "9" }, svg);
+    lastLbl.textContent = formatShortTime(lastPt.iso);
+
+    container.appendChild(svg);
+    container.hidden = false;
   }
 
   window.CheesestralCharts = {
@@ -1705,6 +1970,7 @@
     renderBacktestBarChart,
     renderBacktestExplorer,
     renderImputationChart,
+    renderWindowSparkline,
     getTraceMetricSeries,
   };
 })();

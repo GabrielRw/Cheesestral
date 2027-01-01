@@ -145,6 +145,10 @@ class Settings(BaseSettings):
         default=60,
         validation_alias="CHEESESTRAL_COLLECTOR_INTERVAL_SECONDS",
     )
+    auto_forecast_interval_seconds: int = Field(
+        default=3600,
+        validation_alias="CHEESESTRAL_AUTO_FORECAST_INTERVAL_SECONDS",
+    )
     watch_dir: Path = Field(
         default=INBOX_DIR,
         validation_alias="CHEESESTRAL_WATCH_DIR",

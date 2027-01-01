@@ -10,12 +10,20 @@
     sensors: [],
     weatherSeries: [],
     forecast: null,
+    lastForecastAt: null,
+    nextForecastAt: null,
+    autoForecastIntervalSec: 3600,
+    autoForecastTimer: null,
+    autoCountdownTimer: null,
+    forecastInFlight: false,
     alerts: [],
     simulatedForecast: false,
     simulatedAlerts: [],
     alertFilter: "all",
     metric: "temperature",
+    historyHours: 48,
     horizonHours: 24,
+    lang: "en",
     useWeatherCovariates: true,
     showWeather: true,
     scenario: "none",
@@ -66,6 +74,255 @@
     mistral_api: "Mistral API Pixtral 12B",
     offline_cv: "Offline CV Analysis",
   };
+
+  const I18N = {
+    en: {
+      site_label: "Site",
+      export_pdf: "Export HACCP PDF",
+      workspace: "Workspace",
+      nav_monitor: "Monitor",
+      nav_backtest: "Backtest",
+      nav_new: "New",
+      nav_edge: "Hardware and Edge",
+      kpi_temp: "Temperature",
+      kpi_rh: "Relative Humidity",
+      kpi_dew: "Dew Point and Margin",
+      kpi_alerts: "Active Alerts",
+      kpi_open: "open",
+      kpi_model: "Model Engine",
+      forecast_title: "Probabilistic forecast.",
+      metric_label: "Metric",
+      metric_temp: "Temperature",
+      metric_rh: "Humidity",
+      metric_dew: "Dew Point",
+      history_label: "History",
+      history_all: "All",
+      horizon_label: "Horizon",
+      advanced_btn: "Advanced",
+      run_forecast_btn: "Run Forecast",
+      run_timestral_btn: "Run Timestral Forecast",
+      running_forecast: "Running Forecast",
+      leg_history: "History",
+      leg_p50: "P50 Forecast",
+      leg_band: "P10 to P90 Band",
+      leg_target: "Target Spec",
+      leg_weather: "Outdoor Temp",
+      sensors_title: "Sensors.",
+      import_header_btn: "Import Logger File",
+      dropzone_title: "Drop Testo, JRI, ELPRO, Carel, Govee, Inkbird CSV or Excel XLSX",
+      dropzone_sub: "Click to browse local logger exports. Runs 100% offline.",
+      format_label: "Format",
+      fmt_auto: "Auto Detect (Testo, JRI, ELPRO, Carel, Govee, XLSX)",
+      import_submit_btn: "Import File",
+      alerts_title: "Alerts and HACCP log.",
+      filter_all: "All",
+      filter_open: "Open",
+      bt_title: "Backtest.",
+      bt_subtitle: "Past predictions overlaid against actual measured data.",
+      bt_windows_label: "Windows",
+      run_bt_btn: "Run Backtest",
+      ops_subtitle: "Diagnostic gap reconstruction and event tagging using cached weights.",
+      ops_outage_title: "Outage Reconstruction",
+      ops_scan_btn: "Scan Real Dropouts",
+      ops_demo_btn: "Preview 8h Outage Demo",
+      ops_empty: "Click Preview 8h Outage Demo or Scan Real Dropouts.",
+      ops_disclaimer: "Diagnostic only. Raw SQLite telemetry and HACCP PDF exports always keep real sensor gaps untouched.",
+      ops_tagger_title: "Event Tagger",
+      ops_seed_btn: "Seed Real Site Events",
+      ops_classify_btn: "Classify Latest Window",
+      ops_add_label: "Add custom event label",
+      leg_measured: "Measured",
+      leg_bidir: "Bidirectional P50",
+      leg_p10_p90: "P10 to P90",
+      leg_linear: "Linear",
+      leg_truth: "Ground Truth",
+      edge_title: "Hardware and edge.",
+      edge_subtitle: "Local polling daemons, heartbeat watchdog, and offline alert channels.",
+      footer_left: "Cheesestral offline monitor. Zero external cloud or CDN dependencies.",
+      footer_right: "Powered by Mistral Timestral and optional Timestral Ops.",
+      theme_dark: "Dark Mode",
+      theme_light: "Light Mode",
+      no_excursions: "No open excursions",
+      chart_ops_title: "TEMPERATURE (°C) OUTAGE RECONSTRUCTION",
+      spark_title: "CLASSIFIED WINDOW (32 STEPS)",
+      sim_gap: "SIMULATED OUTAGE",
+      real_gap: "SENSOR DROPOUT",
+      missing_reading: "Missing reading",
+      status_within: "Within Spec",
+      status_risk: "P90 Excursion Risk",
+      auto_updating: "Updating forecast",
+      auto_sim: "Simulation preview",
+      auto_every: "Auto every",
+      auto_next: "Next in",
+      auto_due: "Refreshing soon",
+      refresh_title: "Refresh forecast now",
+    },
+    fr: {
+      site_label: "Cave",
+      export_pdf: "Exporter HACCP PDF",
+      workspace: "Espace",
+      nav_monitor: "Suivi",
+      nav_backtest: "Validation",
+      nav_new: "Nouveau",
+      nav_edge: "Matériel et Capteurs",
+      kpi_temp: "Température",
+      kpi_rh: "Humidité Relative",
+      kpi_dew: "Point de Rosée et Marge",
+      kpi_alerts: "Alertes Actives",
+      kpi_open: "ouvertes",
+      kpi_model: "Moteur IA",
+      forecast_title: "Prévision probabiliste.",
+      metric_label: "Mesure",
+      metric_temp: "Température",
+      metric_rh: "Humidité",
+      metric_dew: "Point de rosée",
+      history_label: "Historique",
+      history_all: "Tout",
+      horizon_label: "Horizon",
+      advanced_btn: "Avancé",
+      run_forecast_btn: "Lancer la prévision",
+      run_timestral_btn: "Lancer la prévision",
+      running_forecast: "Calcul en cours",
+      leg_history: "Historique",
+      leg_p50: "Prévision P50",
+      leg_band: "Bande P10 à P90",
+      leg_target: "Consigne",
+      leg_weather: "Temp. extérieure",
+      sensors_title: "Sondes.",
+      import_header_btn: "Importer un export",
+      dropzone_title: "Déposer un fichier Testo, JRI, ELPRO, Carel, Govee ou Excel XLSX",
+      dropzone_sub: "Cliquer pour choisir un export local. Traitement 100% hors ligne.",
+      format_label: "Format",
+      fmt_auto: "Détection auto (Testo, JRI, ELPRO, Carel, Govee, XLSX)",
+      import_submit_btn: "Importer",
+      alerts_title: "Alertes et registre HACCP.",
+      filter_all: "Toutes",
+      filter_open: "Ouvertes",
+      bt_title: "Validation rétrospective.",
+      bt_subtitle: "Prévisions passées comparées aux mesures réelles.",
+      bt_windows_label: "Fenêtres",
+      run_bt_btn: "Lancer la validation",
+      ops_subtitle: "Reconstruction diagnostique de coupures et étiquetage en local.",
+      ops_outage_title: "Reconstruction de coupures",
+      ops_scan_btn: "Chercher des coupures",
+      ops_demo_btn: "Démo coupure 8h",
+      ops_empty: "Cliquer sur Démo coupure 8h ou Chercher des coupures.",
+      ops_disclaimer: "Diagnostic uniquement. Les relevés SQLite et les PDF HACCP gardent les vraies coupures intactes.",
+      ops_tagger_title: "Étiqueteur d'événements",
+      ops_seed_btn: "Charger les événements",
+      ops_classify_btn: "Classer la dernière fenêtre",
+      ops_add_label: "Ajouter une étiquette",
+      leg_measured: "Mesuré",
+      leg_bidir: "P50 bidirectionnel",
+      leg_p10_p90: "P10 à P90",
+      leg_linear: "Linéaire",
+      leg_truth: "Vérité terrain",
+      edge_title: "Matériel et collecte.",
+      edge_subtitle: "Collecte locale, surveillance des sondes et alertes hors ligne.",
+      footer_left: "Cheesestral moniteur hors ligne. Zéro dépendance cloud ou CDN.",
+      footer_right: "Propulsé par Mistral Timestral et Timestral Ops.",
+      theme_dark: "Mode sombre",
+      theme_light: "Mode clair",
+      no_excursions: "Aucune alerte ouverte",
+      chart_ops_title: "RECONSTRUCTION DE COUPURE TEMPÉRATURE (°C)",
+      spark_title: "FENÊTRE CLASSÉE (32 PAS)",
+      sim_gap: "COUPURE SIMULÉE",
+      real_gap: "COUPURE CAPTEUR",
+      missing_reading: "Mesure absente",
+      status_within: "Conforme",
+      status_risk: "Risque dépassement P90",
+      auto_updating: "Mise à jour en cours",
+      auto_sim: "Aperçu simulé",
+      auto_every: "Auto chaque",
+      auto_next: "Prochain dans",
+      auto_due: "Actualisation imminente",
+      refresh_title: "Actualiser la prévision",
+    },
+  };
+
+  function t(key) {
+    const pack = I18N[state.lang] || I18N.en;
+    return pack[key] !== undefined ? pack[key] : (I18N.en[key] || key);
+  }
+
+  function countLiveDriftProbes() {
+    const humCap = hasHumidity(getCurrentCave());
+    const sensors = state.sensors || [];
+    if (!humCap || sensors.length === 0) return 0;
+    const activeAlertsSource = state.simulatedForecast ? state.simulatedAlerts : state.alerts;
+    const driftAlerts = new Set(
+      activeAlertsSource
+        .filter((a) => !a.acknowledged && a.category === "hygrometer_drift" && a.sensor_id)
+        .map((a) => a.sensor_id)
+    );
+    const rhVals = sensors
+      .map((s) => (typeof s.humidity_rh === "number" ? s.humidity_rh : null))
+      .filter((v) => v !== null)
+      .sort((a, b) => a - b);
+    const medianRh = rhVals.length > 0 ? rhVals[Math.floor(rhVals.length / 2)] : null;
+    let count = 0;
+    for (const s of sensors) {
+      const rh = typeof s.humidity_rh === "number" ? s.humidity_rh : null;
+      const delta = rh !== null && medianRh !== null ? Math.abs(rh - medianRh) : 0;
+      if (driftAlerts.has(s.sensor_id) || Boolean(s.drift_flag) || delta >= 6) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  function applyLanguage(lang) {
+    const normalized = lang === "fr" ? "fr" : "en";
+    state.lang = normalized;
+    document.documentElement.setAttribute("lang", normalized);
+    try {
+      localStorage.setItem("cheesestral_lang", normalized);
+    } catch (_) {
+      // Ignore storage restriction in private mode
+    }
+    document.querySelectorAll("#lang-toggle .lang-btn").forEach((btn) => {
+      const active = btn.getAttribute("data-lang") === normalized;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-pressed", active ? "true" : "false");
+    });
+    document.querySelectorAll("[data-i18n]").forEach((node) => {
+      const key = node.getAttribute("data-i18n");
+      if (key) node.textContent = t(key);
+    });
+    const themeLabelEl = byId("theme-toggle-label");
+    if (themeLabelEl) {
+      const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+      themeLabelEl.textContent = isDark ? t("theme_light") : t("theme_dark");
+    }
+    const refreshBtn = byId("run-forecast-btn");
+    if (refreshBtn) {
+      refreshBtn.setAttribute("aria-label", t("refresh_title"));
+      refreshBtn.setAttribute("title", t("refresh_title"));
+    }
+    updateAutoForecastPill();
+    renderKpis();
+    renderAlerts();
+    if (state.forecast || state.telemetrySeries.length > 0) {
+      renderForecastChart();
+    }
+    if (state.iclReport) {
+      renderIclImputation();
+    }
+    if (state.iclClassification) {
+      renderIclClassification();
+    }
+  }
+
+  function initLanguage() {
+    let saved = "en";
+    try {
+      const raw = localStorage.getItem("cheesestral_lang");
+      if (raw === "fr" || raw === "en") saved = raw;
+    } catch (_) {
+      saved = "en";
+    }
+    applyLanguage(saved);
+  }
 
   function byId(id) {
     return document.getElementById(id);
@@ -326,17 +583,7 @@
       tempTargetEl.className = "kpi-meta " + (currentTemp === null ? "" : tempOk ? "ok" : "warn");
 
       const rhTargetEl = byId("kpi-rh-target");
-      // Auto hide RH and Dew Point KPI cards and metric selectors on temperature only sites
-    const rhCard = byId("kpi-rh-card");
-    const dewCard = byId("kpi-dew-card");
-    const metricGroup = byId("metric-group");
-    const btMetricGroup = byId("bt-metric-group");
-    if (rhCard) rhCard.hidden = !humCap;
-    if (dewCard) dewCard.hidden = !humCap;
-    if (metricGroup) metricGroup.hidden = !humCap;
-    if (btMetricGroup) btMetricGroup.hidden = !humCap;
-
-    if (!humCap) {
+      if (!humCap) {
         rhTargetEl.textContent = "Not instrumented";
         rhTargetEl.className = "kpi-meta";
       } else {
@@ -355,15 +602,10 @@
     }
 
     const marginEl = byId("kpi-margin");
-    // Auto hide RH and Dew Point KPI cards and metric selectors on temperature only sites
-    const rhCard = byId("kpi-rh-card");
-    const dewCard = byId("kpi-dew-card");
-    const metricGroup = byId("metric-group");
-    const btMetricGroup = byId("bt-metric-group");
-    if (rhCard) rhCard.hidden = !humCap;
-    if (dewCard) dewCard.hidden = !humCap;
-    if (metricGroup) metricGroup.hidden = !humCap;
-    if (btMetricGroup) btMetricGroup.hidden = !humCap;
+    const dewCardEl = byId("kpi-dew-card");
+    if (dewCardEl) {
+      dewCardEl.classList.remove("kpi-card-warn", "kpi-card-crit");
+    }
 
     if (!humCap) {
       marginEl.textContent = "Not instrumented";
@@ -377,10 +619,17 @@
         }
       }
       if (minMargin !== null && Number.isFinite(minMargin)) {
-        marginEl.textContent = "Min P90 margin " + minMargin.toFixed(2) + " °C";
+        marginEl.textContent =
+          (state.lang === "fr" ? "Marge P90 min " : "Min P90 margin ") +
+          minMargin.toFixed(2) + " °C" +
+          (minMargin < 0 ? (state.lang === "fr" ? " (risque condensation)" : " (condensation risk)") : "");
         marginEl.className = "kpi-meta " + (minMargin < 0.5 ? "crit" : minMargin < 1.5 ? "warn" : "ok");
+        if (dewCardEl) {
+          if (minMargin < 0.5) dewCardEl.classList.add("kpi-card-crit");
+          else if (minMargin < 1.5) dewCardEl.classList.add("kpi-card-warn");
+        }
       } else {
-        marginEl.textContent = "Run forecast for margin";
+        marginEl.textContent = state.lang === "fr" ? "Lancer une prévision" : "Run forecast for margin";
         marginEl.className = "kpi-meta";
       }
     }
@@ -388,17 +637,30 @@
     const openAlerts = state.alerts.filter((a) => !a.acknowledged && !a.simulated);
     const critCount = openAlerts.filter((a) => a.severity === "critical").length;
     const warnCount = openAlerts.filter((a) => a.severity === "warning").length;
+    const liveDriftCount = countLiveDriftProbes();
+    const alertsCardEl = byId("kpi-alerts-card");
+    if (alertsCardEl) {
+      alertsCardEl.classList.remove("kpi-card-warn", "kpi-card-crit");
+    }
     byId("kpi-alerts").textContent = String(openAlerts.length);
     const alertsDetailEl = byId("kpi-alerts-detail");
     if (state.simulatedForecast) {
       alertsDetailEl.textContent = "Real open log (simulation preview active)";
       alertsDetailEl.className = "kpi-meta warn";
+    } else if (openAlerts.length === 0 && liveDriftCount > 0) {
+      const noun = liveDriftCount === 1
+        ? (state.lang === "fr" ? "dérive sonde" : "live probe drift")
+        : (state.lang === "fr" ? "dérives sondes" : "live probe drifts");
+      alertsDetailEl.textContent = "0 HACCP | " + liveDriftCount + " " + noun;
+      alertsDetailEl.className = "kpi-meta warn";
+      if (alertsCardEl) alertsCardEl.classList.add("kpi-card-warn");
     } else if (openAlerts.length === 0) {
-      alertsDetailEl.textContent = "No open excursions";
+      alertsDetailEl.textContent = t("no_excursions");
       alertsDetailEl.className = "kpi-meta ok";
     } else {
       alertsDetailEl.textContent = critCount + " critical, " + warnCount + " warning";
       alertsDetailEl.className = "kpi-meta " + (critCount > 0 ? "crit" : "warn");
+      if (alertsCardEl) alertsCardEl.classList.add(critCount > 0 ? "kpi-card-crit" : "kpi-card-warn");
     }
 
     const modelEl = byId("kpi-model");
@@ -464,6 +726,7 @@
         weatherSeries: state.weatherSeries,
         showWeather: state.showWeather && hasMatchedWeather(cave),
         cave,
+        historyHours: state.historyHours,
       }
     );
   }
@@ -630,11 +893,21 @@
     if (realItems.length > 0) {
       parts.push(realItems.map((a) => buildAlertCardHtml(a, false)).join(""));
     } else if (!state.simulatedForecast) {
+      const liveDriftCount = countLiveDriftProbes();
+      if (liveDriftCount > 0) {
+        parts.push(
+          "<div class='alerts-drift-note'>" +
+            (state.lang === "fr"
+              ? "Aucune alerte HACCP enregistrée, mais " + liveDriftCount + " sonde présente une dérive en direct. La prévision horaire automatique suit le risque."
+              : "No persisted HACCP alerts yet, but " + liveDriftCount + " live probe drift detected on the latest reading. Automatic hourly forecast monitors excursion risk.") +
+            "</div>"
+        );
+      }
       parts.push(
         "<div class='empty-state'>" +
           (state.alertFilter === "active"
-            ? "No open alerts for this site."
-            : "No alerts recorded yet for this site.") +
+            ? (state.lang === "fr" ? "Aucune alerte ouverte pour ce site." : "No open alerts for this site.")
+            : (state.lang === "fr" ? "Aucune alerte enregistrée pour ce site." : "No alerts recorded yet for this site.")) +
           "</div>"
       );
     }
@@ -701,7 +974,11 @@
       state.btWindow = "all";
     }
 
-    tag.textContent = traces.length + " rolling windows loaded";
+    tag.textContent = traces.length + (state.lang === "fr" ? " fenêtres chargées" : " rolling windows loaded");
+    const winSel = byId("backtest-windows-select");
+    if (winSel && Array.from(winSel.options).some((o) => o.value === String(traces.length))) {
+      winSel.value = String(traces.length);
+    }
     const winBtns = [
       "<button type='button' class='win-btn" + (state.btWindow === "all" ? " active" : "") + "' data-window='all'>All Windows Overview</button>",
     ];
@@ -1487,8 +1764,23 @@
     const report = state.iclReport;
     const summaryEl = byId("icl-imputation-summary");
     const chartEl = byId("icl-imputation-chart");
+    const tooltipEl = byId("icl-imputation-tooltip");
+    const truthLegend = byId("icl-legend-truth");
+    if (truthLegend) {
+      truthLegend.hidden = !(report && report.simulated_gap);
+    }
     if (window.CheesestralCharts && window.CheesestralCharts.renderImputationChart) {
-      window.CheesestralCharts.renderImputationChart(chartEl, report);
+      window.CheesestralCharts.renderImputationChart(chartEl, report, tooltipEl, {
+        title: t("chart_ops_title"),
+        simulatedGap: t("sim_gap"),
+        sensorDropout: t("real_gap"),
+        measured: t("leg_measured"),
+        missing: t("missing_reading"),
+        bidir: t("leg_bidir"),
+        band: t("leg_p10_p90"),
+        linear: t("leg_linear"),
+        truth: t("leg_truth"),
+      });
     }
     if (!report) {
       summaryEl.hidden = true;
@@ -1497,19 +1789,19 @@
     const gaps = Array.isArray(report.gaps) ? report.gaps : [];
     const first = gaps.find((g) => g.metric === "temperature_c") || gaps[0];
     const items = [
-      "<span class='metric-pill'>Gaps: <strong>" + gaps.length + "</strong></span>",
-      "<span class='metric-pill'>Latency: <strong>" + Number(report.inference_ms || 0).toFixed(1) + " ms</strong></span>",
+      "<div class='bt-sum-cell'><span class='bt-sum-label'>" + (state.lang === "fr" ? "Coupures" : "Gaps") + "</span><span class='bt-sum-value'>" + gaps.length + "</span></div>",
+      "<div class='bt-sum-cell'><span class='bt-sum-label'>" + (state.lang === "fr" ? "Latence" : "Latency") + "</span><span class='bt-sum-value'>" + Number(report.inference_ms || 0).toFixed(1) + " ms</span></div>",
     ];
     if (first) {
       if (typeof first.bidirectional_mae === "number" && typeof first.linear_mae === "number") {
         items.push(
-          "<span class='metric-pill'>Bidir MAE: <strong>" + first.bidirectional_mae.toFixed(3) + " °C</strong></span>",
-          "<span class='metric-pill'>Linear MAE: <strong>" + first.linear_mae.toFixed(3) + " °C</strong></span>"
+          "<div class='bt-sum-cell'><span class='bt-sum-label'>Bidir MAE</span><span class='bt-sum-value'>" + first.bidirectional_mae.toFixed(3) + " °C</span></div>",
+          "<div class='bt-sum-cell'><span class='bt-sum-label'>Linear MAE</span><span class='bt-sum-value'>" + first.linear_mae.toFixed(3) + " °C</span></div>"
         );
       }
-      const riskText = first.excursion_risk_p90 ? "P90 Excursion Risk" : "Within Spec";
+      const riskText = first.excursion_risk_p90 ? t("status_risk") : t("status_within");
       items.push(
-        "<span class='metric-pill'>Status: <strong>" + escapeHtml(riskText) + "</strong></span>"
+        "<div class='bt-sum-cell'><span class='bt-sum-label'>" + (state.lang === "fr" ? "Statut" : "Status") + "</span><span class='bt-sum-value'>" + escapeHtml(riskText) + "</span></div>"
       );
     }
     summaryEl.innerHTML = items.join("");
@@ -1519,9 +1811,13 @@
   function renderIclLabels() {
     const body = byId("icl-labels-body");
     const sumEl = byId("icl-labels-summary");
+    const detailsEl = byId("icl-labels-details");
     const rows = state.iclLabels || [];
     if (sumEl) {
-      sumEl.textContent = "Saved event labels (" + rows.length + ")";
+      sumEl.textContent = (state.lang === "fr" ? "Étiquettes enregistrées (" : "Saved event labels (") + rows.length + ")";
+    }
+    if (detailsEl && rows.length > 0 && !detailsEl.hasAttribute("data-user-toggled")) {
+      detailsEl.open = true;
     }
     if (rows.length === 0) {
       body.innerHTML = "<tr><td colspan='4' class='mono'>No labeled windows stored yet.</td></tr>";
@@ -1559,20 +1855,30 @@
 
   function renderIclClassification() {
     const box = byId("icl-classify-result");
+    const sparkBox = byId("icl-window-sparkline");
     const res = state.iclClassification;
+    if (window.CheesestralCharts && window.CheesestralCharts.renderWindowSparkline) {
+      window.CheesestralCharts.renderWindowSparkline(sparkBox, state.telemetrySeries, {
+        cave: getCurrentCave(),
+        title: t("spark_title"),
+      });
+    }
     if (!res) {
       box.hidden = true;
       return;
     }
     const probs = res.probabilities && typeof res.probabilities === "object" ? res.probabilities : {};
-    const bars = Object.keys(probs)
-      .sort((a, b) => Number(probs[b]) - Number(probs[a]))
-      .map((k) => {
+    const sortedKeys = Object.keys(probs).sort((a, b) => Number(probs[b]) - Number(probs[a]));
+    const bars = sortedKeys
+      .map((k, idx) => {
         const pct = Math.max(0, Math.min(100, Number(probs[k]) * 100));
+        const isTop = idx === 0;
+        const rowCls = isTop ? "icl-prob-row is-top" : "icl-prob-row";
+        const fillCls = isTop ? "icl-prob-fill is-top" : "icl-prob-fill is-secondary";
         return (
-          "<div class='icl-prob-row'>" +
+          "<div class='" + rowCls + "'>" +
           "<span>" + escapeHtml(cleanDisplayText(k)) + "</span>" +
-          "<div class='icl-prob-track'><div class='icl-prob-fill' style='width:" + pct.toFixed(1) + "%'></div></div>" +
+          "<div class='icl-prob-track'><div class='" + fillCls + "' style='width:" + pct.toFixed(1) + "%'></div></div>" +
           "<span>" + pct.toFixed(1) + "%</span>" +
           "</div>"
         );
@@ -1741,11 +2047,119 @@
     }
   }
 
+  function formatIntervalShort(seconds) {
+    const sec = Math.max(60, Number(seconds || 3600));
+    if (sec % 3600 === 0) return String(Math.round(sec / 3600)) + "h";
+    if (sec % 60 === 0) return String(Math.round(sec / 60)) + "m";
+    return String(sec) + "s";
+  }
+
+  function updateAutoForecastPill() {
+    const pill = byId("auto-forecast-pill");
+    const txt = byId("auto-forecast-text");
+    if (!pill || !txt) return;
+    pill.classList.remove("is-updating", "is-sim");
+    if (state.forecastInFlight) {
+      pill.classList.add("is-updating");
+      txt.textContent = t("auto_updating");
+      return;
+    }
+    if (state.simulatedForecast) {
+      pill.classList.add("is-sim");
+      txt.textContent = t("auto_sim");
+      return;
+    }
+    const base = t("auto_every") + " " + formatIntervalShort(state.autoForecastIntervalSec);
+    if (state.nextForecastAt) {
+      const msLeft = Date.parse(state.nextForecastAt) - Date.now();
+      if (Number.isFinite(msLeft)) {
+        if (msLeft <= 0) {
+          txt.textContent = base + " | " + t("auto_due");
+          return;
+        }
+        const minsLeft = Math.max(1, Math.ceil(msLeft / 60000));
+        const unitStr = state.lang === "fr" ? minsLeft + " min" : minsLeft + "m";
+        txt.textContent = base + " | " + t("auto_next") + " " + unitStr;
+        return;
+      }
+    }
+    txt.textContent = base;
+  }
+
+  function startAutoForecastLoop() {
+    if (state.autoForecastTimer) {
+      clearInterval(state.autoForecastTimer);
+      state.autoForecastTimer = null;
+    }
+    if (state.autoCountdownTimer) {
+      clearInterval(state.autoCountdownTimer);
+      state.autoCountdownTimer = null;
+    }
+    const intervalSec = Math.max(60, Number(state.autoForecastIntervalSec || 3600));
+    state.autoForecastTimer = setInterval(async () => {
+      if (!state.currentCaveId || state.simulatedForecast || state.forecastInFlight) return;
+      try {
+        await loadCaveData();
+        await loadLatestForecast();
+      } catch (_) {
+        // Non blocking background refresh
+      }
+    }, intervalSec * 1000);
+    state.autoCountdownTimer = setInterval(updateAutoForecastPill, 30000);
+    updateAutoForecastPill();
+  }
+
+  async function loadLatestForecast() {
+    if (!state.currentCaveId) return;
+    const btn = byId("run-forecast-btn");
+    state.forecastInFlight = true;
+    if (btn) {
+      btn.disabled = true;
+      btn.classList.add("is-spinning");
+    }
+    updateAutoForecastPill();
+    try {
+      const cid = encodeURIComponent(state.currentCaveId);
+      const res = await apiFetch("/api/caves/" + cid + "/forecast/latest");
+      const payload = await res.json();
+      state.forecast = payload.forecast || payload;
+      state.simulatedForecast = false;
+      state.simulatedAlerts = [];
+      if (Array.isArray(payload.alerts)) {
+        state.alerts = payload.alerts;
+      }
+      state.lastForecastAt = payload.generated_at || null;
+      state.nextForecastAt = payload.next_refresh_at || null;
+      if (typeof payload.auto_forecast_interval_seconds === "number" && payload.auto_forecast_interval_seconds > 0) {
+        state.autoForecastIntervalSec = payload.auto_forecast_interval_seconds;
+      }
+      updateStatusBadge();
+      renderKpis();
+      renderForecastChart();
+      renderAlerts();
+      renderSensors();
+      hideBanner();
+    } catch (err) {
+      showBanner("Automatic forecast failed: " + err.message, "error");
+    } finally {
+      state.forecastInFlight = false;
+      if (btn) {
+        btn.disabled = false;
+        btn.classList.remove("is-spinning");
+      }
+      updateAutoForecastPill();
+    }
+  }
+
   async function runForecast() {
     if (!state.currentCaveId) return;
     const btn = byId("run-forecast-btn");
-    btn.disabled = true;
-    btn.textContent = "Running Forecast";
+    state.forecastInFlight = true;
+    if (btn) {
+      btn.disabled = true;
+      btn.classList.add("is-spinning");
+    }
+    updateAutoForecastPill();
     try {
       const cave = getCurrentCave();
       const useCovariates = hasMatchedWeather(cave) ? state.useWeatherCovariates : false;
@@ -1780,6 +2194,9 @@
       } else {
         state.simulatedForecast = false;
         state.simulatedAlerts = [];
+        const nowIso = new Date().toISOString();
+        state.lastForecastAt = nowIso;
+        state.nextForecastAt = new Date(Date.now() + state.autoForecastIntervalSec * 1000).toISOString();
         const alertRes = await apiFetch("/api/caves/" + cid + "/alerts");
         const freshAlerts = await alertRes.json();
         state.alerts = Array.isArray(freshAlerts) ? freshAlerts : [];
@@ -1794,8 +2211,12 @@
     } catch (err) {
       showBanner("Forecast failed: " + err.message, "error");
     } finally {
-      btn.disabled = false;
-      btn.textContent = "Run Timestral Forecast";
+      state.forecastInFlight = false;
+      if (btn) {
+        btn.disabled = false;
+        btn.classList.remove("is-spinning");
+      }
+      updateAutoForecastPill();
     }
   }
 
@@ -2036,7 +2457,7 @@
       renderBacktest(null);
       try {
         await loadCaveData();
-        await runForecast();
+        await loadLatestForecast();
         autoLoadBacktest();
       } catch (err) {
         showBanner("Failed to switch site: " + err.message, "error");
@@ -2083,11 +2504,89 @@
         byId("horizon-toggle").querySelectorAll(".seg-btn").forEach((b) => b.classList.remove("active"));
         btn.classList.add("active");
         state.horizonHours = parseInt(btn.getAttribute("data-horizon"), 10) || 24;
+        runForecast();
       });
     });
 
+    const histToggle = byId("history-toggle");
+    if (histToggle) {
+      histToggle.querySelectorAll(".seg-btn").forEach((btn) => {
+        btn.addEventListener("click", function () {
+          histToggle.querySelectorAll(".seg-btn").forEach((b) => b.classList.remove("active"));
+          btn.classList.add("active");
+          state.historyHours = parseInt(btn.getAttribute("data-history-hours"), 10) || 0;
+          renderForecastChart();
+        });
+      });
+    }
+
+    const langToggle = byId("lang-toggle");
+    if (langToggle) {
+      langToggle.querySelectorAll(".lang-btn").forEach((btn) => {
+        btn.addEventListener("click", function () {
+          applyLanguage(btn.getAttribute("data-lang"));
+        });
+      });
+    }
+
+    const dropzone = byId("csv-dropzone");
+    const fileInput = byId("csv-file-input");
+    const fileNameEl = byId("csv-file-name");
+    const openImportBtn = byId("open-import-btn");
+    const updateSelectedFileLabel = () => {
+      if (!fileNameEl || !fileInput) return;
+      if (fileInput.files && fileInput.files.length > 0) {
+        fileNameEl.textContent = "Selected: " + fileInput.files[0].name;
+      } else {
+        fileNameEl.textContent = t("dropzone_sub");
+      }
+    };
+    if (dropzone && fileInput) {
+      dropzone.addEventListener("click", () => fileInput.click());
+      dropzone.addEventListener("keydown", (evt) => {
+        if (evt.key === "Enter" || evt.key === " ") {
+          evt.preventDefault();
+          fileInput.click();
+        }
+      });
+      ["dragenter", "dragover"].forEach((name) => {
+        dropzone.addEventListener(name, (evt) => {
+          evt.preventDefault();
+          dropzone.classList.add("dragover");
+        });
+      });
+      ["dragleave", "drop"].forEach((name) => {
+        dropzone.addEventListener(name, (evt) => {
+          evt.preventDefault();
+          dropzone.classList.remove("dragover");
+        });
+      });
+      dropzone.addEventListener("drop", (evt) => {
+        const files = evt.dataTransfer && evt.dataTransfer.files;
+        if (files && files.length > 0) {
+          fileInput.files = files;
+          updateSelectedFileLabel();
+        }
+      });
+      fileInput.addEventListener("change", updateSelectedFileLabel);
+    }
+    if (openImportBtn && dropzone) {
+      openImportBtn.addEventListener("click", () => {
+        dropzone.scrollIntoView({ behavior: "smooth", block: "center" });
+        dropzone.focus();
+      });
+    }
+
+    const labelsDetails = byId("icl-labels-details");
+    if (labelsDetails) {
+      labelsDetails.addEventListener("toggle", () => {
+        labelsDetails.setAttribute("data-user-toggled", "true");
+      });
+    }
+
     byId("use-weather-covariates-toggle").addEventListener("change", function (evt) {
       state.useWeatherCovariates = evt.target.checked;
+      runForecast();
     });
 
     byId("overlay-weather-toggle").addEventListener("change", function (evt) {
@@ -2097,10 +2596,12 @@
 
     byId("scenario-select").addEventListener("change", function (evt) {
       state.scenario = evt.target.value;
+      runForecast();
     });
 
     byId("backend-select").addEventListener("change", function (evt) {
       state.backend = evt.target.value;
+      runForecast();
     });
 
     byId("alert-filter-toggle").querySelectorAll(".seg-btn").forEach((btn) => {
@@ -2124,7 +2625,7 @@
     const labelEl = byId("theme-toggle-label");
     const iconEl = byId("theme-icon");
     if (labelEl) {
-      labelEl.textContent = normalized === "dark" ? "Light Mode" : "Dark Mode";
+      labelEl.textContent = normalized === "dark" ? t("theme_light") : t("theme_dark");
     }
     if (iconEl) {
       iconEl.innerHTML =
@@ -2140,6 +2641,12 @@
     }
     if (state.iclReport) {
       renderIclImputation();
+    }
+    if (window.CheesestralCharts && window.CheesestralCharts.renderWindowSparkline) {
+      window.CheesestralCharts.renderWindowSparkline(byId("icl-window-sparkline"), state.telemetrySeries, {
+        cave: getCurrentCave(),
+        title: t("spark_title"),
+      });
     }
   }
 
@@ -2166,8 +2673,14 @@
     });
     if (viewId === "backtest" && state.backtestReport) {
       renderBacktestExplorer();
-    } else if (viewId === "ops" && state.iclReport) {
-      renderIclImputation();
+    } else if (viewId === "ops") {
+      if (state.iclReport) renderIclImputation();
+      if (window.CheesestralCharts && window.CheesestralCharts.renderWindowSparkline) {
+        window.CheesestralCharts.renderWindowSparkline(byId("icl-window-sparkline"), state.telemetrySeries, {
+          cave: getCurrentCave(),
+          title: t("spark_title"),
+        });
+      }
     }
     window.scrollTo({ top: 0, behavior: "auto" });
   }
@@ -2193,6 +2706,7 @@
 
   async function init() {
     initTheme();
+    initLanguage();
     wireEvents();
     wireSidebarNav();
     const themeBtn = byId("theme-toggle-btn");
@@ -2204,8 +2718,12 @@
     }
     try {
       await loadHealthAndCaves();
+      if (state.health && typeof state.health.auto_forecast_interval_seconds === "number" && state.health.auto_forecast_interval_seconds > 0) {
+        state.autoForecastIntervalSec = state.health.auto_forecast_interval_seconds;
+      }
       await loadCaveData();
-      await runForecast();
+      await loadLatestForecast();
+      startAutoForecastLoop();
       autoLoadBacktest();
     } catch (err) {
       updateStatusBadge();
