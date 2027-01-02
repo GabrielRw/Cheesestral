@@ -239,7 +239,7 @@ tests/               Automated unit, integration, and end to end test suites
 
 ## Data Provenance
 
-Full provenance metadata is tracked in `data/downloads_manifest.json`. Raw large archives and GPL 3.0 CSVs are ignored in git and downloaded on demand by `cheesestral download-data`.
+Full provenance metadata is tracked in `data/downloads_manifest.json`. Raw large archives and third party GPL 3.0 files are ignored in git and downloaded on demand by `cheesestral download-data`.
 
 1. Cheese Factory WIP Cold Room (`cheese-factory-wip`): Coenraad Pretorius, `cnrd-dev/cheese-factory` (`https://github.com/cnrd-dev/cheese-factory`), GPL 3.0. Raw `SensorData_1min_202108022132.csv` (172,800 one minute rows across `2021 03 30` to `2021 07 27` UTC; cleanest 24.7 day zero gap window selected), real `WIP_current` compressor amperage, real `DP_temp` and `DP_current` auxiliary panel channels, and real measured `Ext_temp` ambient temperature. Humidity is absent (`has_humidity=false`).
 2. Hohenheim Cold Storage Room (`hohenheim-cold-room`): Henrichs, Stoll, and Krupitzer (2025), *Temperature and Humidity Time Series of Cold Storage Room Monitoring*, Zenodo record 15130001 (`https://zenodo.org/records/15130001`), DOI `10.5281/zenodo.15130001`, CC BY 4.0. Raw unscaled interior probes `SENSOR04`, `SENSOR06`, `SENSOR07`, and `SENSOR08`, real door zone precursor probes `SENSOR01` and `SENSOR02`, plus `experiment_actions.csv`.
@@ -255,6 +255,12 @@ Full provenance metadata is tracked in `data/downloads_manifest.json`. Raw large
   &nbsp;&nbsp;&nbsp;&nbsp;
   <img src="assets/icon-square.svg" alt="Cheesestral square pixel avatar" width="84">
 </p>
+
+## Security
+
+By default `cheesestral serve` binds only to `127.0.0.1:8420`, and CORS allows only localhost origins (configurable via `CHEESESTRAL_CORS_ORIGINS`).
+
+Before exposing the server on a shared LAN (`--host 0.0.0.0`), set `CHEESESTRAL_API_KEY` and place the service behind a TLS reverse proxy so all mutating `/api/` routes require `X-API-Key` or `Authorization: Bearer <token>`.
 
 ## License
 

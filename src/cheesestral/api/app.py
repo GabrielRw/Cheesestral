@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import io
 import mimetypes
 import os
@@ -345,13 +346,42 @@ def create_app(state: AppState | None = None, enable_auto_forecast: bool = True)
     application.state.cheesestral = app_state
     application.state.run_auto_forecast_cycle = run_auto_forecast_cycle
 
+    settings = get_settings()
+    cors_origins = [
+        origin.strip()
+        for origin in settings.cors_allow_origins.split(",")
+        if origin.strip()
+    ] or ["http://127.0.0.1:8420", "http://localhost:8420"]
+
     application.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
+        allow_origins=cors_origins,
         allow_credentials=False,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type", "X-API-Key", "Authorization"],
     )
+
+    @application.middleware("http")
+    async def enforce_optional_api_key(request: Request, call_next: Any) -> Response:
+        if request.url.path.startswith("/api/") and request.method.upper() in {
+            "POST",
+            "PUT",
+            "PATCH",
+            "DELETE",
+        }:
+            expected_key = (get_settings().api_key or "").strip()
+            if expected_key:
+                candidate = request.headers.get("X-API-Key", "").strip()
+                if not candidate:
+                    auth_header = request.headers.get("Authorization", "").strip()
+                    if auth_header.lower().startswith("bearer "):
+                        candidate = auth_header[7:].strip()
+                if not candidate or not hmac.compare_digest(candidate, expected_key):
+                    return JSONResponse(
+                        status_code=401,
+                        content={"detail": "Valid API key required for mutating endpoints."},
+                    )
+        return await call_next(request)
 
     if WEB_DIR.exists():
         application.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")

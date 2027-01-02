@@ -68,8 +68,7 @@
       "local_dir": "data/raw/cheese_factory",
       "selected_window_utc": ["2021-05-24T08:00:00Z", "2021-06-17T23:59:00Z"],
       "files": [
-        "SensorData_1min_202108022132.csv",
-        "README.md"
+        "SensorData_1min_202108022132.csv"
       ]
     }
   ],
@@ -113,17 +112,20 @@
   "models": [
     {
       "model_id": "mistralai/Timestral-5M",
-      "local_cache_snapshot": "/Users/gabriel/.cache/huggingface/hub/models--mistralai--Timestral-5M/snapshots/bdd20cfc15a3fea0e4cb5ccef37f8d3ca7aa335f",
+      "hf_revision": "bdd20cfc15a3fea0e4cb5ccef37f8d3ca7aa335f",
+      "cache_location": "Hugging Face Hub cache",
       "offline_ready": true
     },
     {
       "model_id": "mistralai/Timestral-28M",
-      "local_cache_snapshot": "/Users/gabriel/.cache/huggingface/hub/models--mistralai--Timestral-28M/snapshots/49b26409ac87b5935539a5d8ffe7f397b720db47",
+      "hf_revision": "49b26409ac87b5935539a5d8ffe7f397b720db47",
+      "cache_location": "Hugging Face Hub cache",
       "offline_ready": true
     },
     {
       "model_id": "mistralai/Timestral-123M",
-      "local_cache_snapshot": "/Users/gabriel/.cache/huggingface/hub/models--mistralai--Timestral-123M/snapshots/5a147287addda85f6acd8da3fb8858fe9af7e8f7",
+      "hf_revision": "5a147287addda85f6acd8da3fb8858fe9af7e8f7",
+      "cache_location": "Hugging Face Hub cache",
       "offline_ready": true
     }
   ]

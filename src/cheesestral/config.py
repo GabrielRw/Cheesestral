@@ -149,6 +149,14 @@ class Settings(BaseSettings):
         default=3600,
         validation_alias="CHEESESTRAL_AUTO_FORECAST_INTERVAL_SECONDS",
     )
+    cors_allow_origins: str = Field(
+        default="http://127.0.0.1:8420,http://localhost:8420",
+        validation_alias="CHEESESTRAL_CORS_ORIGINS",
+    )
+    api_key: str | None = Field(
+        default=None,
+        validation_alias="CHEESESTRAL_API_KEY",
+    )
     watch_dir: Path = Field(
         default=INBOX_DIR,
         validation_alias="CHEESESTRAL_WATCH_DIR",

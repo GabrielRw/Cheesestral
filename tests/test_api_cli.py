@@ -554,3 +554,59 @@ def test_latest_forecast_auto_cache_and_cycle(tmp_path: Path) -> None:
     third = client.get("/api/caves/hohenheim-cold-room/forecast/latest")
     assert third.status_code == 200
     assert third.json()["cached"] is True
+
+
+def test_cors_restricted_to_localhost_and_optional_api_key(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """CORS only permits configured localhost origins and optional API key guards writes."""
+    evil_resp = client.get("/api/health", headers={"Origin": "https://evil.example"})
+    assert evil_resp.status_code == 200
+    assert "access-control-allow-origin" not in {k.lower() for k in evil_resp.headers}
+
+    local_resp = client.get("/api/health", headers={"Origin": "http://127.0.0.1:8420"})
+    assert local_resp.status_code == 200
+    assert local_resp.headers.get("access-control-allow-origin") == "http://127.0.0.1:8420"
+
+    monkeypatch.setenv("CHEESESTRAL_API_KEY", "test_secret_key")
+    assert client.get("/api/health").status_code == 200
+
+    label_payload = {
+        "label": "door_open",
+        "start_ts": "2024-09-05T10:00:00Z",
+        "end_ts": "2024-09-05T10:30:00Z",
+        "notes": "Auth test",
+    }
+    no_key = client.post("/api/caves/hohenheim-cold-room/event-labels", json=label_payload)
+    assert no_key.status_code == 401
+
+    wrong_key = client.post(
+        "/api/caves/hohenheim-cold-room/event-labels",
+        json=label_payload,
+        headers={"X-API-Key": "wrong"},
+    )
+    assert wrong_key.status_code == 401
+
+    ok_create = client.post(
+        "/api/caves/hohenheim-cold-room/event-labels",
+        json=label_payload,
+        headers={"X-API-Key": "test_secret_key"},
+    )
+    assert ok_create.status_code == 200
+    created_id = ok_create.json()["id"]
+
+    ok_delete = client.delete(
+        f"/api/caves/hohenheim-cold-room/event-labels/{created_id}",
+        headers={"Authorization": "Bearer test_secret_key"},
+    )
+    assert ok_delete.status_code == 200
+
+
+def test_manifest_has_no_local_user_paths() -> None:
+    """Downloads manifest must not expose local machine usernames or home paths."""
+    manifest_text = (Path(__file__).resolve().parents[1] / "data" / "downloads_manifest.json").read_text(
+        encoding="utf-8"
+    )
+    assert "/Users/" not in manifest_text
+    assert "C:\\Users\\" not in manifest_text

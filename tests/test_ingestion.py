@@ -244,3 +244,35 @@ def test_cheese_factory_wip_real_telemetry_ambient_and_cridb_images() -> None:
             assert im.size == (1800, 1800)
             assert im.mode == "RGB"
 
+
+def test_xlsx_zip_bomb_and_xml_dtd_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Oversized decompressed XLSX XML entries and DTD/entity declarations are rejected."""
+    import io
+    import zipfile
+    from cheesestral.ingestion import sensors
+
+    monkeypatch.setattr(sensors, "MAX_XLSX_XML_ENTRY_BYTES", 4096)
+
+    bomb_buf = io.BytesIO()
+    big_xml = (
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>'
+        + ("<row><c r=\"A1\"><v>1</v></c></row>" * 700)
+        + "</sheetData></worksheet>"
+    ).encode("utf-8")
+    assert len(big_xml) > 4096
+    with zipfile.ZipFile(bomb_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("xl/worksheets/sheet1.xml", big_xml)
+    with pytest.raises(ValueError, match="uncompressed size"):
+        parse_sensor_export(bomb_buf.getvalue(), cave_id="hohenheim-cold-room", fmt="xlsx")
+
+    dtd_buf = io.BytesIO()
+    dtd_xml = (
+        '<?xml version="1.0"?>'
+        '<!DOCTYPE foo [<!ENTITY xxe "x">]>'
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/></worksheet>'
+    ).encode("utf-8")
+    with zipfile.ZipFile(dtd_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("xl/worksheets/sheet1.xml", dtd_xml)
+    with pytest.raises(ValueError, match="DTD or entity"):
+        parse_sensor_export(dtd_buf.getvalue(), cave_id="hohenheim-cold-room", fmt="xlsx")
+

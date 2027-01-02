@@ -485,6 +485,37 @@ def _strip_xml_ns(tag: str) -> str:
     return tag.rsplit("}", 1)[-1] if "}" in tag else tag
 
 
+MAX_XLSX_XML_ENTRY_BYTES: int = 20 * 1024 * 1024
+MAX_XLSX_TOTAL_UNCOMPRESSED_BYTES: int = 25 * 1024 * 1024
+
+
+def _read_xlsx_xml_entry(
+    zf: zipfile.ZipFile,
+    name: str,
+    max_bytes: int = MAX_XLSX_XML_ENTRY_BYTES,
+) -> bytes:
+    """Safely read an XLSX XML entry with strict uncompressed byte and DTD guards."""
+    info = zf.getinfo(name)
+    if info.file_size > max_bytes:
+        raise ValueError("XLSX entry exceeds maximum uncompressed size limit.")
+    chunks: list[bytes] = []
+    total = 0
+    with zf.open(info, "r") as handle:
+        while True:
+            chunk = handle.read(65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError("XLSX entry exceeds maximum uncompressed size limit.")
+            chunks.append(chunk)
+    data = b"".join(chunks)
+    upper = data.upper()
+    if b"<!DOCTYPE" in upper or b"<!ENTITY" in upper:
+        raise ValueError("XLSX XML DTD or entity declarations are not allowed.")
+    return data
+
+
 def _parse_xlsx_export(raw_bytes: bytes, cave_id: str, sensor_id: str) -> list[TelemetryPoint]:
     """Parse the first worksheet of an .xlsx export using only the Python standard library."""
     try:
@@ -494,9 +525,16 @@ def _parse_xlsx_export(raw_bytes: bytes, cave_id: str, sensor_id: str) -> list[T
 
     with zf:
         names = set(zf.namelist())
+        total_bytes_read = 0
         shared_strings: list[str] = []
         if "xl/sharedStrings.xml" in names:
-            ss_root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+            ss_bytes = _read_xlsx_xml_entry(
+                zf,
+                "xl/sharedStrings.xml",
+                max_bytes=min(MAX_XLSX_XML_ENTRY_BYTES, MAX_XLSX_TOTAL_UNCOMPRESSED_BYTES),
+            )
+            total_bytes_read += len(ss_bytes)
+            ss_root = ET.fromstring(ss_bytes)
             for si in ss_root:
                 if _strip_xml_ns(si.tag) != "si":
                     continue
@@ -516,7 +554,13 @@ def _parse_xlsx_export(raw_bytes: bytes, cave_id: str, sensor_id: str) -> list[T
                 raise ValueError("XLSX archive contains no worksheets.")
             sheet_name = candidates[0]
 
-        sheet_root = ET.fromstring(zf.read(sheet_name))
+        remaining_bytes = MAX_XLSX_TOTAL_UNCOMPRESSED_BYTES - total_bytes_read
+        sheet_bytes = _read_xlsx_xml_entry(
+            zf,
+            sheet_name,
+            max_bytes=min(MAX_XLSX_XML_ENTRY_BYTES, remaining_bytes),
+        )
+        sheet_root = ET.fromstring(sheet_bytes)
         rows: list[list[str]] = []
         for elem in sheet_root.iter():
             if _strip_xml_ns(elem.tag) != "row":
